@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -44,16 +45,21 @@ const (
 	PageDepsList    // 已安装依赖列表
 	PagePkgList     // 本地仓库包列表（用于安装，默认按包名聚合）
 	PagePkgVersions // 某个包的版本列表
+	PageCfgEdit     // 通用配置子页面（列表编辑 / 单值编辑）
 )
 
-// 配置页各行下标（与 renderConfigPage 的行顺序一一对应）
+// 配置页各行下标（与 C++ 项目 configRows() 的行顺序一一对应）
 const (
 	configRowName = iota
 	configRowVersion
 	configRowPath
 	configRowBuildMode
+	configRowTargetPlatform
+	configRowPlatforms
+	configRowToolchains
 	configRowGenerateType
 	configRowCXXStandard
+	configRowExtraFlags
 	configRowMainFile
 	configRowDependencies
 	configRowLibs
@@ -66,48 +72,71 @@ const (
 // configRow 配置页的一行：显示文本与回车动作
 type configRow struct {
 	line   string
-	action string // deps / libs / lib_dirs / inc_dirs / src_dirs
+	action string // deps / libs / lib_dirs / inc_dirs / src_dirs / platforms / toolchains / go_*
 }
 
 // configRows 根据项目类型生成配置页行列表。
 // C++ 项目的行顺序与 configRow* 常量保持一致。
 func (m MainModel) configRows() []configRow {
 	cfg := m.editingCfg
+	platformRows := []configRow{
+		{line: fmt.Sprintf("Target Platform: %s  [p]", platformDisplay(cfg))},
+		{line: fmt.Sprintf("Platforms:     %v  [enter]", normalizedPlatforms(cfg.Platforms)), action: "platforms"},
+	}
 	if core.BuildSystemOf(cfg) == "go" {
-		entry := "."
-		tags := "(none)"
-		if cfg.Go != nil {
-			if strings.TrimSpace(cfg.Go.Entry) != "" {
-				entry = cfg.Go.Entry
-			}
-			if len(cfg.Go.BuildTags) > 0 {
-				tags = strings.Join(cfg.Go.BuildTags, ",")
-			}
+		opts := goOptionValues(cfg)
+		entry := strings.TrimSpace(opts.Entry)
+		if entry == "" {
+			entry = "."
 		}
-		return []configRow{
+		tags := "(none)"
+		if len(opts.BuildTags) > 0 {
+			tags = strings.Join(opts.BuildTags, ",")
+		}
+		ldflags := "(none)"
+		if strings.TrimSpace(opts.LDFlags) != "" {
+			ldflags = strings.TrimSpace(opts.LDFlags)
+		}
+		extra := "(none)"
+		if len(opts.ExtraArgs) > 0 {
+			extra = strings.Join(opts.ExtraArgs, " ")
+		}
+		rows := []configRow{
 			{line: fmt.Sprintf("Name:          %s", cfg.Name)},
 			{line: fmt.Sprintf("Version:       %s", cfg.Version)},
 			{line: fmt.Sprintf("Path:          %s", cfg.Path)},
 			{line: fmt.Sprintf("Build Mode:    %s  [b]", cfg.BuildMode)},
-			{line: fmt.Sprintf("Go Entry:      %s", entry)},
-			{line: fmt.Sprintf("Build Tags:    %s", tags)},
-			{line: fmt.Sprintf("Main File:     %s  [f]", cfg.MainFile)},
 		}
+		rows = append(rows, platformRows...)
+		rows = append(rows,
+			configRow{line: fmt.Sprintf("Go Entry:      %s  [enter]", entry), action: "go_entry"},
+			configRow{line: fmt.Sprintf("Build Tags:    %s  [enter]", tags), action: "go_tags"},
+			configRow{line: fmt.Sprintf("Go LDFlags:    %s  [enter]", ldflags), action: "go_ldflags"},
+			configRow{line: fmt.Sprintf("Go Extra Args: %s  [enter]", extra), action: "go_extra_args"},
+			configRow{line: fmt.Sprintf("Main File:     %s  [f]", cfg.MainFile)},
+		)
+		return rows
 	}
-	return []configRow{
+	rows := []configRow{
 		{line: fmt.Sprintf("Name:          %s", cfg.Name)},
 		{line: fmt.Sprintf("Version:       %s", cfg.Version)},
 		{line: fmt.Sprintf("Path:          %s", cfg.Path)},
 		{line: fmt.Sprintf("Build Mode:    %s  [b]", cfg.BuildMode)},
-		{line: fmt.Sprintf("Generate Type: %s  [g]", cfg.GenerateType)},
-		{line: fmt.Sprintf("C++ Standard:  C++%d", cfg.CXXStandard)},
-		{line: fmt.Sprintf("Main File:     %s  [f]", cfg.MainFile)},
-		{line: fmt.Sprintf("Dependencies:  %d installed  [enter]", len(cfg.Dependencies)), action: "deps"},
-		{line: fmt.Sprintf("Libraries:     %v  [enter]", cfg.LegacyDeps.Libs), action: "libs"},
-		{line: fmt.Sprintf("Lib Dirs:      %v  [enter]", cfg.LegacyDeps.LibDirs), action: "lib_dirs"},
-		{line: fmt.Sprintf("Include Dirs:  %v  [enter]", cfg.LegacyDeps.IncDirs), action: "inc_dirs"},
-		{line: fmt.Sprintf("Source Dirs:   %v  [enter]", cfg.SourceDirs), action: "src_dirs"},
 	}
+	rows = append(rows, platformRows...)
+	rows = append(rows,
+		configRow{line: fmt.Sprintf("Toolchains:    %s  [enter]", toolchainsDisplay(cfg)), action: "toolchains"},
+		configRow{line: fmt.Sprintf("Generate Type: %s  [g]", cfg.GenerateType)},
+		configRow{line: fmt.Sprintf("C++ Standard:  C++%d", cfg.CXXStandard)},
+		configRow{line: fmt.Sprintf("Extra Flags:   %v  [enter]", extraFlagsOf(cfg)), action: "extra_flags"},
+		configRow{line: fmt.Sprintf("Main File:     %s  [f]", cfg.MainFile)},
+		configRow{line: fmt.Sprintf("Dependencies:  %d installed  [enter]", len(cfg.Dependencies)), action: "deps"},
+		configRow{line: fmt.Sprintf("Libraries:     %v  [enter]", cfg.LegacyDeps.Libs), action: "libs"},
+		configRow{line: fmt.Sprintf("Lib Dirs:      %v  [enter]", cfg.LegacyDeps.LibDirs), action: "lib_dirs"},
+		configRow{line: fmt.Sprintf("Include Dirs:  %v  [enter]", cfg.LegacyDeps.IncDirs), action: "inc_dirs"},
+		configRow{line: fmt.Sprintf("Source Dirs:   %v  [enter]", cfg.SourceDirs), action: "src_dirs"},
+	)
+	return rows
 }
 
 type MainModel struct {
@@ -284,7 +313,7 @@ func (m MainModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.page {
 	case PageCreateProject, PageLoadProject:
 		return m.handleFormKey(msg)
-	case PageDepsEdit, PageLibDirsEdit, PageIncDirsEdit, PageSrcDirsEdit:
+	case PageDepsEdit, PageLibDirsEdit, PageIncDirsEdit, PageSrcDirsEdit, PageCfgEdit:
 		return m.handleCfgEditKey(msg)
 	case PageDepsList:
 		return m.handleDepsListKey(key)
@@ -815,6 +844,39 @@ func (m MainModel) handleConfigShortcut(key string) (tea.Model, tea.Cmd) {
 	case "b":
 		m.editingCfg.BuildMode = toggleBuildMode(m.editingCfg.BuildMode)
 		m.cfgModified = true
+	case "p":
+		choices := platformChoices(m.editingCfg)
+		if len(choices) == 0 {
+			return m, nil
+		}
+		current := core.HostPlatform()
+		if raw := strings.TrimSpace(m.editingCfg.TargetPlatform); raw != "" {
+			if norm, err := core.NormalizePlatform(raw); err == nil {
+				current = norm
+			} else {
+				current = raw
+			}
+		}
+		idx := -1
+		for i, c := range choices {
+			if c == current {
+				idx = i
+				break
+			}
+		}
+		next := choices[0]
+		if idx >= 0 {
+			next = choices[(idx+1)%len(choices)]
+		}
+		m.editingCfg.TargetPlatform = next
+		// 未声明 platforms 时，选择跨平台目标会把宿主平台与目标平台写入 platforms，
+		// 从而启用按平台分层的输出/依赖目录。
+		if len(m.editingCfg.Platforms) == 0 && next != core.HostPlatform() {
+			m.editingCfg.Platforms = dedupeStrings([]string{core.HostPlatform(), next})
+		}
+		m.cfgModified = true
+		m.statusMsg = "Target platform: " + next
+		m.statusType = "info"
 	case "g":
 		if core.BuildSystemOf(m.editingCfg) == "go" {
 			return m, nil
@@ -889,6 +951,35 @@ func (m MainModel) handleConfigEnter() (tea.Model, tea.Cmd) {
 		m.cfgEditMode = "src_dirs"
 		m.cfgEditCursor = 0
 		return m, nil
+	case "platforms":
+		m.page = PageCfgEdit
+		m.cfgEditMode = "platforms"
+		m.cfgEditCursor = 0
+		return m, nil
+	case "extra_flags":
+		m.page = PageCfgEdit
+		m.cfgEditMode = "extra_flags"
+		m.cfgEditCursor = 0
+		return m, nil
+	case "toolchains":
+		m.page = PageCfgEdit
+		m.cfgEditMode = "toolchains"
+		m.cfgEditCursor = 0
+		return m, nil
+	case "go_tags":
+		m.page = PageCfgEdit
+		m.cfgEditMode = "go_tags"
+		m.cfgEditCursor = 0
+		return m, nil
+	case "go_extra_args":
+		m.page = PageCfgEdit
+		m.cfgEditMode = "go_extra_args"
+		m.cfgEditCursor = 0
+		return m, nil
+	case "go_entry":
+		return m.startScalarEdit("go_entry")
+	case "go_ldflags":
+		return m.startScalarEdit("go_ldflags")
 	default:
 		return m, nil
 	}
@@ -1181,6 +1272,24 @@ func (m MainModel) getEditList() []string {
 		return m.editingCfg.LegacyDeps.IncDirs
 	case "src_dirs":
 		return m.editingCfg.SourceDirs
+	case "platforms":
+		return normalizedPlatforms(m.editingCfg.Platforms)
+	case "extra_flags":
+		return extraFlagsOf(m.editingCfg)
+	case "toolchains":
+		return formatToolchains(m.editingCfg.Toolchains)
+	case "go_tags":
+		return append([]string(nil), goOptionValues(m.editingCfg).BuildTags...)
+	case "go_extra_args":
+		return append([]string(nil), goOptionValues(m.editingCfg).ExtraArgs...)
+	case "go_entry":
+		entry := goOptionValues(m.editingCfg).Entry
+		if strings.TrimSpace(entry) == "" {
+			entry = "."
+		}
+		return []string{entry}
+	case "go_ldflags":
+		return []string{goOptionValues(m.editingCfg).LDFlags}
 	}
 	return nil
 }
@@ -1196,6 +1305,33 @@ func (m *MainModel) setEditList(items []string) {
 		m.editingCfg.LegacyDeps.IncDirs = items
 	case "src_dirs":
 		m.editingCfg.SourceDirs = items
+	case "platforms":
+		m.editingCfg.Platforms = items
+	case "extra_flags":
+		flags := append([]string(nil), items...)
+		if m.editingCfg.BuildMode == core.BuildModeRelease {
+			m.editingCfg.BuildOptions.Release.ExtraFlags = flags
+		} else {
+			m.editingCfg.BuildOptions.Debug.ExtraFlags = flags
+		}
+	case "toolchains":
+		m.editingCfg.Toolchains = parseToolchains(items)
+	case "go_tags":
+		m.ensureGoOptions().BuildTags = items
+	case "go_extra_args":
+		m.ensureGoOptions().ExtraArgs = items
+	case "go_entry":
+		if len(items) > 0 {
+			m.ensureGoOptions().Entry = items[0]
+		} else {
+			m.ensureGoOptions().Entry = ""
+		}
+	case "go_ldflags":
+		if len(items) > 0 {
+			m.ensureGoOptions().LDFlags = items[0]
+		} else {
+			m.ensureGoOptions().LDFlags = ""
+		}
 	}
 	m.cfgModified = true
 }
@@ -1210,18 +1346,57 @@ func (m MainModel) handleCfgEditInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cfgEditRunes = nil
 		m.cfgEditValue = ""
 		m.cfgEditFocus = 0
-		if val == "" {
+		if val == "" && !isScalarCfgEdit(m.cfgEditMode) {
 			m.statusMsg = "Empty input, item not saved"
 			m.statusType = "error"
 			return m, nil
 		}
+		if m.cfgEditMode == "platforms" {
+			norm, err := core.NormalizePlatform(val)
+			if err != nil {
+				m.statusMsg = "Invalid platform: " + err.Error()
+				m.statusType = "error"
+				return m, nil
+			}
+			val = norm
+		}
+		if m.cfgEditMode == "toolchains" {
+			parts := strings.SplitN(val, "=", 2)
+			if len(parts) != 2 {
+				m.statusMsg = "Expected <platform>=<toolchain.cmake>"
+				m.statusType = "error"
+				return m, nil
+			}
+			plat, err := core.NormalizePlatform(strings.TrimSpace(parts[0]))
+			if err != nil {
+				m.statusMsg = "Invalid platform: " + err.Error()
+				m.statusType = "error"
+				return m, nil
+			}
+			path := strings.TrimSpace(parts[1])
+			if path == "" {
+				m.statusMsg = "Toolchain path required"
+				m.statusType = "error"
+				return m, nil
+			}
+			val = plat + "=" + path
+		}
+		if m.cfgEditMode == "go_entry" && val == "" {
+			val = "."
+		}
 		(&m).applyEditValue(val)
+		if isScalarCfgEdit(m.cfgEditMode) {
+			m.page = PageConfig
+		}
 		m.statusMsg = "Item saved: " + val
 		m.statusType = "success"
 	case "esc":
 		m.cfgEditRunes = nil
 		m.cfgEditValue = ""
 		m.cfgEditFocus = 0
+		if isScalarCfgEdit(m.cfgEditMode) {
+			m.page = PageConfig
+		}
 		m.statusMsg = "Edit cancelled"
 		m.statusType = "info"
 	case "backspace", "ctrl+h":
@@ -1320,6 +1495,173 @@ func cycleGenerateType(t core.GenerateType) core.GenerateType {
 	return core.GenerateTypeExecutable
 }
 
+// platformDisplay 返回配置的目标平台显示文本（未设置时显示宿主平台）
+func platformDisplay(cfg core.ProjectConfig) string {
+	if raw := strings.TrimSpace(cfg.TargetPlatform); raw != "" {
+		if norm, err := core.NormalizePlatform(raw); err == nil {
+			return norm
+		}
+		return raw
+	}
+	return core.HostPlatform() + " (host)"
+}
+
+// normalizedPlatforms 返回规范化后的平台列表（非法项按原文保留）
+func normalizedPlatforms(list []string) []string {
+	out := make([]string, 0, len(list))
+	for _, raw := range list {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if norm, err := core.NormalizePlatform(raw); err == nil {
+			out = append(out, norm)
+		} else {
+			out = append(out, raw)
+		}
+	}
+	return out
+}
+
+func dedupeStrings(items []string) []string {
+	seen := make(map[string]bool, len(items))
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if it == "" || seen[it] {
+			continue
+		}
+		seen[it] = true
+		out = append(out, it)
+	}
+	return out
+}
+
+// platformChoices 返回“目标平台”可循环切换的平台列表：
+// 已声明 platforms 时只在其中循环；否则给出宿主 + 常见目标平台候选。
+func platformChoices(cfg core.ProjectConfig) []string {
+	if declared := dedupeStrings(normalizedPlatforms(cfg.Platforms)); len(declared) > 0 {
+		return declared
+	}
+	host := core.HostPlatform()
+	return dedupeStrings([]string{
+		host,
+		"windows-amd64", "linux-amd64", "linux-arm64",
+		"windows-386", "windows-arm64", "darwin-arm64", "darwin-amd64",
+	})
+}
+
+// extraFlagsOf 返回当前构建模式对应的额外编译旗标（build_options.<mode>.extra_flags）
+func extraFlagsOf(cfg core.ProjectConfig) []string {
+	if cfg.BuildMode == core.BuildModeRelease {
+		return append([]string(nil), cfg.BuildOptions.Release.ExtraFlags...)
+	}
+	return append([]string(nil), cfg.BuildOptions.Debug.ExtraFlags...)
+}
+
+func goOptionValues(cfg core.ProjectConfig) core.GoOptions {
+	if cfg.Go == nil {
+		return core.GoOptions{}
+	}
+	return *cfg.Go
+}
+
+func (m *MainModel) ensureGoOptions() *core.GoOptions {
+	if m.editingCfg.Go == nil {
+		m.editingCfg.Go = &core.GoOptions{}
+	}
+	return m.editingCfg.Go
+}
+
+// startScalarEdit 进入单值字段编辑（直接处于输入状态）
+func (m MainModel) startScalarEdit(mode string) (tea.Model, tea.Cmd) {
+	val := ""
+	switch mode {
+	case "go_entry":
+		val = goOptionValues(m.editingCfg).Entry
+		if strings.TrimSpace(val) == "" {
+			val = "."
+		}
+	case "go_ldflags":
+		val = goOptionValues(m.editingCfg).LDFlags
+	}
+	m.page = PageCfgEdit
+	m.cfgEditMode = mode
+	m.cfgEditCursor = 0
+	m.cfgEditRunes = []rune(val)
+	m.cfgEditValue = val
+	m.cfgEditFocus = 1
+	return m, nil
+}
+
+func scalarCfgEditTitle(mode string) (string, bool) {
+	switch mode {
+	case "go_entry":
+		return "Edit Go Entry", true
+	case "go_ldflags":
+		return "Edit Go LDFlags", true
+	}
+	return "", false
+}
+
+func isScalarCfgEdit(mode string) bool {
+	_, ok := scalarCfgEditTitle(mode)
+	return ok
+}
+
+// toolchainsDisplay 返回 toolchains 配置的展示文本
+func toolchainsDisplay(cfg core.ProjectConfig) string {
+	if len(cfg.Toolchains) == 0 {
+		return "[]"
+	}
+	return "[" + strings.Join(formatToolchains(cfg.Toolchains), " ") + "]"
+}
+
+func formatToolchains(m map[string]string) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		nk := k
+		if norm, err := core.NormalizePlatform(k); err == nil {
+			nk = norm
+		}
+		out = append(out, nk+"="+m[k])
+	}
+	return out
+}
+
+func parseToolchains(items []string) map[string]string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(items))
+	for _, it := range items {
+		parts := strings.SplitN(it, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		platform := strings.TrimSpace(parts[0])
+		path := strings.TrimSpace(parts[1])
+		if platform == "" || path == "" {
+			continue
+		}
+		if norm, err := core.NormalizePlatform(platform); err == nil {
+			platform = norm
+		}
+		out[platform] = path
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // ===================== View =====================
 
 func (m MainModel) View() string {
@@ -1344,7 +1686,7 @@ func (m MainModel) View() string {
 		content = m.renderBuildLogPage()
 	case PageConfig:
 		content = m.renderConfigPage()
-	case PageDepsEdit, PageLibDirsEdit, PageIncDirsEdit, PageSrcDirsEdit:
+	case PageDepsEdit, PageLibDirsEdit, PageIncDirsEdit, PageSrcDirsEdit, PageCfgEdit:
 		content = m.renderCfgEditPage()
 	case PageDepsList:
 		content = m.renderDepsList()
@@ -1559,16 +1901,16 @@ func (m MainModel) renderConfigPage() string {
 	if isGo {
 		sb.WriteString(dimStyle.Render("  Dependencies are managed by go.mod (use 'go get' / 'go mod tidy')"))
 		if m.directMode {
-			sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/f/s/c shortcuts • q quit"))
+			sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/p/f/s/c shortcuts • q quit"))
 		} else {
-			sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/f/s/c shortcuts • esc cancel"))
+			sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/p/f/s/c shortcuts • esc cancel"))
 		}
 	} else {
 		sb.WriteString(dimStyle.Render("  Libraries / Lib Dirs / Include Dirs are filled automatically by 'pm pkg install'"))
 		if m.directMode {
-			sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/g/f/s/c shortcuts • q quit"))
+			sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/p/g/f/s/c shortcuts • q quit"))
 		} else {
-			sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/g/f/s/c shortcuts • esc cancel"))
+			sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/p/g/f/s/c shortcuts • esc cancel"))
 		}
 	}
 	sb.WriteString(m.renderStatus())
@@ -1776,6 +2118,13 @@ func (m MainModel) renderPkgVersions() string {
 
 func (m MainModel) renderCfgEditPage() string {
 	var sb strings.Builder
+	if title, ok := scalarCfgEditTitle(m.cfgEditMode); ok {
+		sb.WriteString(titleStyle.Render(title) + "\n\n")
+		sb.WriteString("  Input: " + string(m.cfgEditRunes) + "_\n")
+		sb.WriteString(dimStyle.Render("  enter=save  esc=cancel"))
+		sb.WriteString(m.renderStatus())
+		return sb.String()
+	}
 	title := "Edit Libraries"
 	switch m.cfgEditMode {
 	case "lib_dirs":
@@ -1784,8 +2133,21 @@ func (m MainModel) renderCfgEditPage() string {
 		title = "Edit Include Dirs"
 	case "src_dirs":
 		title = "Edit Source Dirs"
+	case "platforms":
+		title = "Edit Platforms"
+	case "extra_flags":
+		title = "Edit Extra Flags (" + string(m.editingCfg.BuildMode) + ")"
+	case "toolchains":
+		title = "Edit Toolchains"
+	case "go_tags":
+		title = "Edit Build Tags"
+	case "go_extra_args":
+		title = "Edit Go Extra Args"
 	}
 	sb.WriteString(titleStyle.Render(title) + "\n\n")
+	if m.cfgEditMode == "toolchains" {
+		sb.WriteString(dimStyle.Render("  format: <platform>=<toolchain.cmake path>, e.g. windows-amd64=cmake/mingw.cmake") + "\n\n")
+	}
 
 	items := m.getEditList()
 	for i, item := range items {

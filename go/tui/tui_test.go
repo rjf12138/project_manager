@@ -951,8 +951,14 @@ func TestGoProjectConfigPageAndSave(t *testing.T) {
 	m.cursor = 0
 
 	rows := m.configRows()
-	if len(rows) != 7 {
-		t.Fatalf("go config rows = %d, want 7", len(rows))
+	if len(rows) != 11 {
+		t.Fatalf("go config rows = %d, want 11", len(rows))
+	}
+	goView := m.View()
+	for _, want := range []string{"Target Platform", "Platforms:", "Go Entry", "Build Tags", "Go LDFlags", "Go Extra Args"} {
+		if !strings.Contains(goView, want) {
+			t.Errorf("go config page should show %q:\n%s", want, goView)
+		}
 	}
 	view := m.View()
 	if strings.Contains(view, "C++ Standard") || strings.Contains(view, "Generate Type") {
@@ -986,6 +992,252 @@ func TestGoProjectConfigPageAndSave(t *testing.T) {
 	}
 	if reloaded.Config().BuildMode != core.BuildModeRelease {
 		t.Errorf("saved build mode = %q, want release", reloaded.Config().BuildMode)
+	}
+}
+
+// 配置页 p 键循环切换目标平台；跨平台选择自动补充 platforms；保存生效。
+func TestConfigPlatformSelection(t *testing.T) {
+	m, projPath := newTestModel(t)
+	m.ready = true
+	m.width, m.height = 100, 40
+	m.page = PageConfig
+	active := m.solution.ActiveProject()
+	if active == nil {
+		t.Fatal("expected active project")
+	}
+	m.editingCfg = active.Config()
+	m.cursor = configRowTargetPlatform
+
+	host := core.HostPlatform()
+	model, _ := m.Update(runeMsg("p"))
+	got := model.(MainModel)
+	target := got.editingCfg.TargetPlatform
+	if target == "" || target == host {
+		t.Fatalf("p should select a non-host target, got %q (host %s)", target, host)
+	}
+	if len(got.editingCfg.Platforms) != 2 {
+		t.Fatalf("platforms = %v, want host + selected", got.editingCfg.Platforms)
+	}
+	if !got.cfgModified {
+		t.Errorf("cfgModified should be true after p")
+	}
+
+	view := got.View()
+	if !strings.Contains(view, "Target Platform: "+target) {
+		t.Errorf("config view should show target platform %q:\n%s", target, view)
+	}
+
+	model, _ = got.Update(runeMsg("s"))
+	got = model.(MainModel)
+	if got.cfgModified {
+		t.Errorf("cfgModified should be false after save")
+	}
+	reloaded, err := core.LoadProject(projPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := reloaded.Config()
+	if cfg.TargetPlatform != target {
+		t.Errorf("saved target_platform = %q, want %q", cfg.TargetPlatform, target)
+	}
+	if len(cfg.Platforms) != 2 {
+		t.Errorf("saved platforms = %v, want 2 entries", cfg.Platforms)
+	}
+}
+
+// Platforms 行回车进入平台列表编辑页，新增平台会规范化后写入配置。
+func TestConfigEditPlatformsList(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.ready = true
+	m.width, m.height = 100, 40
+	m.page = PageConfig
+	m.editingCfg = m.solution.ActiveProject().Config()
+	m.cursor = configRowPlatforms
+
+	model, _ := m.Update(keyMsg(tea.KeyEnter))
+	got := model.(MainModel)
+	if got.page != PageCfgEdit {
+		t.Fatalf("page = %v, want PageCfgEdit", got.page)
+	}
+	if got.cfgEditMode != "platforms" {
+		t.Fatalf("cfgEditMode = %q", got.cfgEditMode)
+	}
+
+	// 按 a 新增平台，输入别名 windows-x64，回车保存为 windows-amd64
+	model, _ = got.Update(runeMsg("a"))
+	model, _ = model.(MainModel).Update(runeMsg("windows-x64"))
+	model, _ = model.(MainModel).Update(keyMsg(tea.KeyEnter))
+	got = model.(MainModel)
+
+	found := false
+	for _, p := range got.editingCfg.Platforms {
+		if p == "windows-amd64" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("platforms after add = %v, want windows-amd64", got.editingCfg.Platforms)
+	}
+	if !got.cfgModified {
+		t.Errorf("cfgModified should be true after adding platform")
+	}
+
+	// 非法平台不应写入
+	model, _ = got.Update(runeMsg("a"))
+	model, _ = model.(MainModel).Update(runeMsg("not-a-platform"))
+	model, _ = model.(MainModel).Update(keyMsg(tea.KeyEnter))
+	got = model.(MainModel)
+	for _, p := range got.editingCfg.Platforms {
+		if p == "not-a-platform" {
+			t.Errorf("invalid platform should not be saved")
+		}
+	}
+	if got.statusType != "error" {
+		t.Errorf("statusType = %q, want error for invalid platform", got.statusType)
+	}
+}
+
+func rowIndexByAction(t *testing.T, rows []configRow, action string) int {
+	t.Helper()
+	for i, r := range rows {
+		if r.action == action {
+			return i
+		}
+	}
+	t.Fatalf("config row with action %q not found", action)
+	return -1
+}
+
+// Go 项目：配置页可编辑 Go Entry / Build Tags / Go LDFlags。
+func TestConfigEditGoOptions(t *testing.T) {
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
+	s := core.NewSolution()
+	if err := s.Init(); err != nil {
+		t.Fatal(err)
+	}
+	parent := t.TempDir()
+	full, err := core.CreateProjectWithType("goopts", parent, "go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LoadProject(full); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewMainModel(s)
+	m.pm.SetBuiltinDir("")
+	m.ready = true
+	m.width, m.height = 100, 40
+	m.page = PageConfig
+	m.editingCfg = m.solution.ActiveProject().Config()
+	m.cursor = rowIndexByAction(t, m.configRows(), "go_entry")
+
+	// Go Entry：回车直接进入输入，ctrl+u 清空后输入新值
+	model, _ := m.Update(keyMsg(tea.KeyEnter))
+	got := model.(MainModel)
+	if got.page != PageCfgEdit || got.cfgEditFocus != 1 {
+		t.Fatalf("go_entry should enter scalar edit: page=%v focus=%d", got.page, got.cfgEditFocus)
+	}
+	model, _ = got.Update(keyMsg(tea.KeyCtrlU))
+	model, _ = model.(MainModel).Update(runeMsg("./cmd/app"))
+	model, _ = model.(MainModel).Update(keyMsg(tea.KeyEnter))
+	got = model.(MainModel)
+	if got.page != PageConfig {
+		t.Errorf("page after scalar save = %v, want PageConfig", got.page)
+	}
+	if got.editingCfg.Go == nil || got.editingCfg.Go.Entry != "./cmd/app" {
+		t.Errorf("Go entry = %+v, want ./cmd/app", got.editingCfg.Go)
+	}
+
+	// Build Tags 列表
+	got.cursor = rowIndexByAction(t, got.configRows(), "go_tags")
+	model, _ = got.Update(keyMsg(tea.KeyEnter))
+	got = model.(MainModel)
+	if got.page != PageCfgEdit || got.cfgEditMode != "go_tags" {
+		t.Fatalf("go_tags edit page = %v/%q", got.page, got.cfgEditMode)
+	}
+	model, _ = got.Update(runeMsg("a"))
+	model, _ = model.(MainModel).Update(runeMsg("dev"))
+	model, _ = model.(MainModel).Update(keyMsg(tea.KeyEnter))
+	got = model.(MainModel)
+	if got.editingCfg.Go == nil || len(got.editingCfg.Go.BuildTags) != 1 || got.editingCfg.Go.BuildTags[0] != "dev" {
+		t.Errorf("BuildTags = %+v, want [dev]", got.editingCfg.Go)
+	}
+
+	// Go LDFlags 单值
+	model, _ = got.Update(keyMsg(tea.KeyEsc))
+	got = model.(MainModel)
+	got.cursor = rowIndexByAction(t, got.configRows(), "go_ldflags")
+	model, _ = got.Update(keyMsg(tea.KeyEnter))
+	got = model.(MainModel)
+	if got.page != PageCfgEdit || got.cfgEditFocus != 1 {
+		t.Fatalf("go_ldflags should enter scalar edit: page=%v focus=%d", got.page, got.cfgEditFocus)
+	}
+	model, _ = got.Update(runeMsg("-X main.version=1.2.3"))
+	model, _ = model.(MainModel).Update(keyMsg(tea.KeyEnter))
+	got = model.(MainModel)
+	if got.editingCfg.Go == nil || got.editingCfg.Go.LDFlags != "-X main.version=1.2.3" {
+		t.Errorf("LDFlags = %+v", got.editingCfg.Go)
+	}
+}
+
+// C++ 项目：配置页可编辑当前构建模式的 extra_flags（如显式 -march=native）。
+func TestConfigEditExtraFlags(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.ready = true
+	m.width, m.height = 100, 40
+	m.page = PageConfig
+	m.editingCfg = m.solution.ActiveProject().Config()
+	m.cursor = rowIndexByAction(t, m.configRows(), "extra_flags")
+
+	model, _ := m.Update(keyMsg(tea.KeyEnter))
+	got := model.(MainModel)
+	if got.page != PageCfgEdit || got.cfgEditMode != "extra_flags" {
+		t.Fatalf("extra_flags edit page = %v/%q", got.page, got.cfgEditMode)
+	}
+	model, _ = got.Update(runeMsg("a"))
+	model, _ = model.(MainModel).Update(runeMsg("-march=native"))
+	model, _ = model.(MainModel).Update(keyMsg(tea.KeyEnter))
+	got = model.(MainModel)
+	if len(got.editingCfg.BuildOptions.Debug.ExtraFlags) != 1 || got.editingCfg.BuildOptions.Debug.ExtraFlags[0] != "-march=native" {
+		t.Errorf("debug extra_flags = %v, want [-march=native]", got.editingCfg.BuildOptions.Debug.ExtraFlags)
+	}
+}
+
+// C++ 项目：配置页可编辑自定义工具链（platform=path 列表）。
+func TestConfigEditToolchains(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.ready = true
+	m.width, m.height = 100, 40
+	m.page = PageConfig
+	m.editingCfg = m.solution.ActiveProject().Config()
+	m.cursor = rowIndexByAction(t, m.configRows(), "toolchains")
+
+	model, _ := m.Update(keyMsg(tea.KeyEnter))
+	got := model.(MainModel)
+	if got.page != PageCfgEdit || got.cfgEditMode != "toolchains" {
+		t.Fatalf("toolchains edit page = %v/%q", got.page, got.cfgEditMode)
+	}
+
+	// 新增 windows-x64=... → 平台归一化为 windows-amd64
+	model, _ = got.Update(runeMsg("a"))
+	model, _ = model.(MainModel).Update(runeMsg("windows-x64=cmake/mingw.cmake"))
+	model, _ = model.(MainModel).Update(keyMsg(tea.KeyEnter))
+	got = model.(MainModel)
+	if got.editingCfg.Toolchains == nil || got.editingCfg.Toolchains["windows-amd64"] != "cmake/mingw.cmake" {
+		t.Fatalf("Toolchains = %v", got.editingCfg.Toolchains)
+	}
+
+	// 非法格式不应写入
+	model, _ = got.Update(runeMsg("a"))
+	model, _ = model.(MainModel).Update(runeMsg("bad-entry"))
+	model, _ = model.(MainModel).Update(keyMsg(tea.KeyEnter))
+	got = model.(MainModel)
+	if got.statusType != "error" {
+		t.Errorf("statusType = %q, want error for invalid toolchain entry", got.statusType)
+	}
+	if len(got.editingCfg.Toolchains) != 1 {
+		t.Errorf("Toolchains = %v, invalid entry should not be saved", got.editingCfg.Toolchains)
 	}
 }
 

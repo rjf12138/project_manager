@@ -431,7 +431,7 @@ Build、Rebuild、Run、Configure、Clean、List Projects、Quit。
 | Load Project | 输入项目路径（支持 `~`），`enter` 加载，`esc` 返回 |
 | Build | `↑↓` 选择，`enter` 执行，`d` 切 Debug，`r` 切 Release，`l` 查看上次构建日志，`esc` 返回 |
 | Build Log | `↑↓`/`j k` 滚动，`pgup`/`pgdn` 翻页，`g`/`G` 到首/尾，`esc` 返回 |
-| Configure | `↑↓` 移动，`b` 构建模式，`g` 生成类型，`f` 切换 main 文件，`s` 保存退出，`c`/`esc` 取消；`enter` 进入带 `[enter]` 标记的子页 |
+| Configure | `↑↓` 移动，`b` 构建模式，`p` 切换目标平台，`g` 生成类型，`f` 切换 main 文件，`s` 保存退出，`c`/`esc` 取消；`enter` 进入带 `[enter]` 标记的子页（Platforms / Toolchains / Extra Flags / Go 选项 / Dependencies / Libraries 等） |
 | Dependencies | `↑↓` 选择，`a` 从本地仓库安装，`r` 重装选中，`u` 全部重装，`d` 卸载，`esc` 返回 |
 | Install Package | `↑↓` 选择包（一行一个包，显示最新版），`enter` 安装最新版，`v` 查看/选择其它版本，`esc` 返回 |
 | Package Versions | `↑↓` 选择版本，`enter` 安装指定版本，`esc` 返回包列表 |

@@ -278,9 +278,14 @@ Windows 查找优先级为 `.bat` → `.cmd` → `.ps1` → `.sh`；其它平台
 |---|---|---|
 | Name / Version / Path | `name` / `version` / `path` | —（只读展示） |
 | Build Mode | `build_mode` | `b` 切换 |
+| Target Platform | `target_platform` | `p` 在可选平台间循环（已声明 `platforms` 时在声明列表内循环；未声明时选跨平台目标会把宿主平台与目标平台写入 `platforms`） |
+| Platforms | `platforms` | `enter` 进入子页面增删改（平台标识会规范化为 `<os>-<arch>`） |
+| Toolchains | `toolchains` | `enter` 编辑（条目格式 `platform=path`，如 `windows-amd64=cmake/mingw.cmake`；仅 C++ 项目显示） |
 | Generate Type | `generate_type` | `g` 切换（单目标时决定实际生成类型） |
 | C++ Standard | `cxx_standard` | — |
+| Extra Flags | `build_options.<mode>.extra_flags` | `enter` 编辑当前构建模式的额外编译旗标（如 `-march=native`） |
 | Main File | `main_file` | `f` 在 `main/` 下扫描到的文件间循环 |
+| Go Entry / Build Tags / Go LDFlags / Go Extra Args | `go.entry` / `go.build_tags` / `go.ldflags` / `go.extra_args` | `enter` 编辑（仅 Go 项目显示；entry / ldflags 为单值输入，tags / extra args 为列表） |
 | Dependencies | `dependencies` | `enter` 进入依赖管理页（查看状态 / 安装 / 重装 / 卸载） |
 | Libraries | `deps.libs` | `enter` 进入子页面增删改 |
 | Lib Dirs | `deps.lib_dirs` | 同上 |
