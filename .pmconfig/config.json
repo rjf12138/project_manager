@@ -1,0 +1,24 @@
+{
+  "name": "pm",
+  "version": "0.1.0",
+  "uuid": "5f92f879-c1bf-41a7-a88a-97bb1d893734",
+  "build_system": "go",
+  "language": "GO",
+  "source_dirs": [
+    "go"
+  ],
+  "include_dirs": [
+    "inc"
+  ],
+  "extern_inc_dir": "extern_inc",
+  "lib_dir": "lib",
+  "output_dir": "output",
+  "main_file": "go/cmd/main.go",
+  "build_mode": "debug",
+  "generate_type": "executable",
+  "dependencies": [],
+  "go": {
+    "module_dir": "go",
+    "entry": "./cmd"
+  }
+}

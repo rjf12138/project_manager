@@ -106,7 +106,8 @@
 
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `go.entry` | string | 由 `main_file` 所在目录推导，缺省 `.` | `go build` 的包路径（相对项目根），如 `./main`、`.` |
+| `go.module_dir` | string | 空（项目根） | `go.mod` 所在目录（相对项目根），适合 `go.mod` 不在项目根的仓库（如本仓库的 `go/`） |
+| `go.entry` | string | 由 `main_file` 所在目录推导，缺省 `.` | `go build` 的包路径（相对 `go.module_dir`），如 `./main`、`.` |
 | `go.build_tags` | []string | 空 | 构建标签（`-tags`） |
 | `go.extra_args` | []string | 空 | 追加到 `go build` 参数 |
 | `go.ldflags` | string | 空 | 追加 `-ldflags`（release 模式自动加 `-s -w`） |
@@ -285,7 +286,7 @@ Windows 查找优先级为 `.bat` → `.cmd` → `.ps1` → `.sh`；其它平台
 | C++ Standard | `cxx_standard` | — |
 | Extra Flags | `build_options.<mode>.extra_flags` | `enter` 编辑当前构建模式的额外编译旗标（如 `-march=native`） |
 | Main File | `main_file` | `f` 在 `main/` 下扫描到的文件间循环 |
-| Go Entry / Build Tags / Go LDFlags / Go Extra Args | `go.entry` / `go.build_tags` / `go.ldflags` / `go.extra_args` | `enter` 编辑（仅 Go 项目显示；entry / ldflags 为单值输入，tags / extra args 为列表） |
+| Go Module Dir / Go Entry / Build Tags / Go LDFlags / Go Extra Args | `go.module_dir` / `go.entry` / `go.build_tags` / `go.ldflags` / `go.extra_args` | `enter` 编辑（仅 Go 项目显示；module_dir / entry / ldflags 为单值输入，tags / extra args 为列表） |
 | Dependencies | `dependencies` | `enter` 进入依赖管理页（查看状态 / 安装 / 重装 / 卸载） |
 | Libraries | `deps.libs` | `enter` 进入子页面增删改 |
 | Lib Dirs | `deps.lib_dirs` | 同上 |

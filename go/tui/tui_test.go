@@ -951,11 +951,11 @@ func TestGoProjectConfigPageAndSave(t *testing.T) {
 	m.cursor = 0
 
 	rows := m.configRows()
-	if len(rows) != 11 {
-		t.Fatalf("go config rows = %d, want 11", len(rows))
+	if len(rows) != 12 {
+		t.Fatalf("go config rows = %d, want 12", len(rows))
 	}
 	goView := m.View()
-	for _, want := range []string{"Target Platform", "Platforms:", "Go Entry", "Build Tags", "Go LDFlags", "Go Extra Args"} {
+	for _, want := range []string{"Target Platform", "Platforms:", "Go Module Dir", "Go Entry", "Build Tags", "Go LDFlags", "Go Extra Args"} {
 		if !strings.Contains(goView, want) {
 			t.Errorf("go config page should show %q:\n%s", want, goView)
 		}
@@ -1130,11 +1130,28 @@ func TestConfigEditGoOptions(t *testing.T) {
 	m.width, m.height = 100, 40
 	m.page = PageConfig
 	m.editingCfg = m.solution.ActiveProject().Config()
+
+	// Go Module Dir 单值
+	m.cursor = rowIndexByAction(t, m.configRows(), "go_module_dir")
+	model0, _ := m.Update(keyMsg(tea.KeyEnter))
+	got := model0.(MainModel)
+	if got.page != PageCfgEdit || got.cfgEditFocus != 1 {
+		t.Fatalf("go_module_dir should enter scalar edit: page=%v focus=%d", got.page, got.cfgEditFocus)
+	}
+	model0, _ = got.Update(keyMsg(tea.KeyCtrlU))
+	model0, _ = model0.(MainModel).Update(runeMsg("go"))
+	model0, _ = model0.(MainModel).Update(keyMsg(tea.KeyEnter))
+	got = model0.(MainModel)
+	if got.editingCfg.Go == nil || got.editingCfg.Go.ModuleDir != "go" {
+		t.Errorf("ModuleDir = %+v, want go", got.editingCfg.Go)
+	}
+	m = got
+
 	m.cursor = rowIndexByAction(t, m.configRows(), "go_entry")
 
 	// Go Entry：回车直接进入输入，ctrl+u 清空后输入新值
 	model, _ := m.Update(keyMsg(tea.KeyEnter))
-	got := model.(MainModel)
+	got = model.(MainModel)
 	if got.page != PageCfgEdit || got.cfgEditFocus != 1 {
 		t.Fatalf("go_entry should enter scalar edit: page=%v focus=%d", got.page, got.cfgEditFocus)
 	}

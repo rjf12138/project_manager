@@ -85,6 +85,10 @@ func (m MainModel) configRows() []configRow {
 	}
 	if core.BuildSystemOf(cfg) == "go" {
 		opts := goOptionValues(cfg)
+		moduleDir := strings.TrimSpace(opts.ModuleDir)
+		if moduleDir == "" {
+			moduleDir = "."
+		}
 		entry := strings.TrimSpace(opts.Entry)
 		if entry == "" {
 			entry = "."
@@ -109,6 +113,7 @@ func (m MainModel) configRows() []configRow {
 		}
 		rows = append(rows, platformRows...)
 		rows = append(rows,
+			configRow{line: fmt.Sprintf("Go Module Dir: %s  [enter]", moduleDir), action: "go_module_dir"},
 			configRow{line: fmt.Sprintf("Go Entry:      %s  [enter]", entry), action: "go_entry"},
 			configRow{line: fmt.Sprintf("Build Tags:    %s  [enter]", tags), action: "go_tags"},
 			configRow{line: fmt.Sprintf("Go LDFlags:    %s  [enter]", ldflags), action: "go_ldflags"},
@@ -976,6 +981,8 @@ func (m MainModel) handleConfigEnter() (tea.Model, tea.Cmd) {
 		m.cfgEditMode = "go_extra_args"
 		m.cfgEditCursor = 0
 		return m, nil
+	case "go_module_dir":
+		return m.startScalarEdit("go_module_dir")
 	case "go_entry":
 		return m.startScalarEdit("go_entry")
 	case "go_ldflags":
@@ -1282,6 +1289,12 @@ func (m MainModel) getEditList() []string {
 		return append([]string(nil), goOptionValues(m.editingCfg).BuildTags...)
 	case "go_extra_args":
 		return append([]string(nil), goOptionValues(m.editingCfg).ExtraArgs...)
+	case "go_module_dir":
+		dir := goOptionValues(m.editingCfg).ModuleDir
+		if strings.TrimSpace(dir) == "" {
+			dir = "."
+		}
+		return []string{dir}
 	case "go_entry":
 		entry := goOptionValues(m.editingCfg).Entry
 		if strings.TrimSpace(entry) == "" {
@@ -1320,6 +1333,12 @@ func (m *MainModel) setEditList(items []string) {
 		m.ensureGoOptions().BuildTags = items
 	case "go_extra_args":
 		m.ensureGoOptions().ExtraArgs = items
+	case "go_module_dir":
+		if len(items) > 0 {
+			m.ensureGoOptions().ModuleDir = items[0]
+		} else {
+			m.ensureGoOptions().ModuleDir = ""
+		}
 	case "go_entry":
 		if len(items) > 0 {
 			m.ensureGoOptions().Entry = items[0]
@@ -1576,6 +1595,11 @@ func (m *MainModel) ensureGoOptions() *core.GoOptions {
 func (m MainModel) startScalarEdit(mode string) (tea.Model, tea.Cmd) {
 	val := ""
 	switch mode {
+	case "go_module_dir":
+		val = goOptionValues(m.editingCfg).ModuleDir
+		if strings.TrimSpace(val) == "" {
+			val = "."
+		}
 	case "go_entry":
 		val = goOptionValues(m.editingCfg).Entry
 		if strings.TrimSpace(val) == "" {
@@ -1595,6 +1619,8 @@ func (m MainModel) startScalarEdit(mode string) (tea.Model, tea.Cmd) {
 
 func scalarCfgEditTitle(mode string) (string, bool) {
 	switch mode {
+	case "go_module_dir":
+		return "Edit Go Module Dir", true
 	case "go_entry":
 		return "Edit Go Entry", true
 	case "go_ldflags":

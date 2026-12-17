@@ -160,6 +160,59 @@ func TestGoProjectBuildRunClean(t *testing.T) {
 	}
 }
 
+// go.mod 在子目录（go.module_dir）时也能正常构建与运行。
+func TestGoProjectModuleDir(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not installed")
+	}
+
+	tmp := t.TempDir()
+	full, err := CreateProjectWithType("GoSub", tmp, "go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moduleDir := filepath.Join(full, "gocode")
+	if err := os.MkdirAll(filepath.Join(moduleDir, "cmd"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(full, "go.mod"), filepath.Join(moduleDir, "go.mod")); err != nil {
+		t.Fatal(err)
+	}
+	mainData, err := os.ReadFile(filepath.Join(full, "main", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(moduleDir, "cmd", "main.go"), mainData, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	proj, err := LoadProject(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := proj.Config()
+	cfg.Go = &GoOptions{ModuleDir: "gocode", Entry: "./cmd"}
+	if err := proj.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	log, err := proj.BuildCapture(false)
+	if err != nil {
+		t.Fatalf("build failed: %v\n%s", err, log)
+	}
+	if exe := proj.ResolveExecutable(); exe == "" {
+		t.Fatalf("no executable produced\n%s", log)
+	}
+	cmd, err := proj.RunCommand()
+	if err != nil {
+		t.Fatalf("RunCommand: %v", err)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "Hello from GoSub!") {
+		t.Errorf("run output = %q, err = %v", out, err)
+	}
+}
+
 func TestGoProjectCrossCompileWindows(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go not installed")

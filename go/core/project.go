@@ -82,7 +82,8 @@ type BuildOptions struct {
 
 // GoOptions Go 项目的构建选项（build_system == "go" 时生效）
 type GoOptions struct {
-	Entry     string   `json:"entry,omitempty"`      // go build 的包路径（相对项目根），如 ./main、.
+	ModuleDir string   `json:"module_dir,omitempty"` // go.mod 所在目录（相对项目根，缺省项目根）
+	Entry     string   `json:"entry,omitempty"`      // go build 的包路径（相对 module_dir），如 ./main、.
 	BuildTags []string `json:"build_tags,omitempty"` // -tags 列表
 	ExtraArgs []string `json:"extra_args,omitempty"` // 追加到 go build 参数
 	LDFlags   string   `json:"ldflags,omitempty"`    // 追加到 -ldflags（release 默认还会加 -s -w）
@@ -219,6 +220,19 @@ func (p *Project) GoOptions() GoOptions {
 		return GoOptions{}
 	}
 	return *p.cfg.Go
+}
+
+// goModuleDir 返回 Go 模块所在目录（go.module_dir，缺省项目根）
+func (p *Project) goModuleDir() string {
+	dir := strings.TrimSpace(p.GoOptions().ModuleDir)
+	if dir == "" {
+		return p.dirInfo.Root
+	}
+	dir = filepath.FromSlash(dir)
+	if filepath.IsAbs(dir) {
+		return dir
+	}
+	return filepath.Join(p.dirInfo.Root, dir)
 }
 
 // ===================== 平台维度 =====================
@@ -1252,8 +1266,9 @@ func (p *Project) buildGoForPlatform(platform string, rebuild bool, out, errW io
 	if _, err := exec.LookPath("go"); err != nil {
 		return fmt.Errorf("go toolchain not found in PATH; install Go to build this project")
 	}
-	if _, err := os.Stat(filepath.Join(p.dirInfo.Root, "go.mod")); err != nil {
-		return fmt.Errorf("go.mod not found in %s; run 'go mod init' in the project root first", p.dirInfo.Root)
+	moduleDir := p.goModuleDir()
+	if _, err := os.Stat(filepath.Join(moduleDir, "go.mod")); err != nil {
+		return fmt.Errorf("go.mod not found in %s; run 'go mod init' in the module directory first", moduleDir)
 	}
 
 	mode := p.cfg.BuildMode
@@ -1327,7 +1342,7 @@ func (p *Project) buildGoForPlatform(platform string, rebuild bool, out, errW io
 	}
 
 	cmd := exec.Command("go", args...)
-	cmd.Dir = p.dirInfo.Root
+	cmd.Dir = moduleDir
 	cmd.Env = env
 	cmd.Stdout = out
 	cmd.Stderr = errW
