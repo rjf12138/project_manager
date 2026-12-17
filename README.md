@@ -14,7 +14,8 @@ pm run demo         # 运行 → Hello from demo!
 - **配置驱动**：项目用根目录的 `.pmconfig/` 目录（`config.json`）描述目录、构建模式、依赖，`CMakeLists.txt` 由工具生成，不用手写。
 - **多语言**：支持 C/C++（CMake）与 Go 项目（`pm init <name> --type go`），统一构建 / 运行 / TUI；
   Go 项目依赖交给 `go` 工具链（`go.mod`）。
-- **解决方案文件**：自有的 `.pmsln`（`pm sln ...`）组织多项目、配置映射、启动项目与依赖拓扑构建，随仓库共享。
+- **解决方案文件**：自有的 `.pmsln`（`pm sln ...`）组织多项目、配置映射、启动项目与依赖拓扑构建，随仓库共享；
+  独立解决方案界面 `pm sln tui` 与单项目管理完全隔离。
 - **构建钩子**：在 `.pmconfig/` 下放 `pre_build.sh` / `post_build.sh` 即可在编译前后自动执行（Windows 可用 `.bat`/`.cmd`/`.ps1`）。
 - **项目生命周期**：`init` / `load` / `list` / `remove` / `build` / `clean` / `run`。
 - **本地包仓库**：把库打包成 `.pm`，别的项目一条命令安装，**依赖库、头文件目录、库目录自动写进配置**。

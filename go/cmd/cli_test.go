@@ -95,6 +95,17 @@ func TestSlnCommandsBasic(t *testing.T) {
 	if _, err := os.Stat(slnFile); err != nil {
 		t.Fatalf("solution file missing: %v", err)
 	}
+	// init 应把解决方案记入独立注册表
+	reg := core.LoadSolutionRegistry()
+	registered := false
+	for _, p := range reg.Solutions {
+		if p == slnFile {
+			registered = true
+		}
+	}
+	if !registered {
+		t.Errorf("solution file not registered after init: %v", reg.Solutions)
+	}
 	if err := cmdSln([]string{"add", projA, "-f", slnFile}); err != nil {
 		t.Fatalf("sln add alpha: %v", err)
 	}

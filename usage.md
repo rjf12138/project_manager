@@ -217,11 +217,39 @@ Go 项目依赖由 `go.mod` / `go get` / `go mod tidy` 管理，`pm deps` 与 `p
 | `pm sln build [project] [-f file] [--config debug\|release] [--platform <os>-<arch>] [-r]` | 按 `dependencies` 拓扑顺序构建全部成员（或指定成员及其依赖） |
 | `pm sln clean [project] [-f file] [--platform <os>-<arch>]` | 按依赖逆序清理（或只清理指定成员） |
 | `pm sln run [project] [-f file] [--config debug\|release] [-- args...]` | 运行指定成员（默认 `startup_project`），`--` 后的参数仅本次生效 |
+| `pm sln tui [file]` | 打开**独立的解决方案列表界面**（别名 `pm sln open`），与单项目 TUI 完全隔离；不带文件且当前目录没有 `.pmsln` 时打开已记住的解决方案选择列表 |
 
 - 不传 `-f/--solution` 时从当前目录向上自动查找 `*.pmsln`。
 - `--config` 选择的解决方案配置只覆盖本次构建/运行，不写回各项目的 `config.json`。
 - 成员可以是 C++ 或 Go 项目；`--platform` 会透传给每个成员的构建/清理。
 - 文件格式与设计见 [doc/design/sln.md](doc/design/sln.md)。
+
+**解决方案 TUI（`pm sln tui` / `pm sln open`）**
+
+独立界面：不读写全局 `~/.project_manager/solution.json`，不改变单项目的活动项目；
+界面内的配置/平台切换只影响本次构建操作（不写回各项目 `config.json`）。
+
+记住与切换解决方案：
+- 通过 `pm sln init` 或任意 `pm sln ...` 使用过的 `.pmsln` 会记录到独立的 `~/.project_manager/solutions.json`（与单项目注册表分开）。
+- `pm sln tui` 不带文件时：当前目录/上层有 `.pmsln` 直接打开；找不到时进入**解决方案选择列表**（`↑↓` 选择、`enter` 打开、`d` 从最近列表移除、`q` 退出）。
+- 进入某个解决方案后，按 **`s`** 可随时打开 "Switch Solution" 列表切换到其它已记住的方案（`esc` 取消返回）。
+- 新位置的解决方案只需第一次用 `pm sln tui <file>`（或 `-f <file>`）打开一次，之后就会被记住。
+
+| 按键 | 作用 |
+|---|---|
+| `↑↓` / `j k` | 选择成员（列表按依赖拓扑构建顺序显示，`*` 为启动项目；进入时光标默认停在启动项目，和 `pm -l` 一致） |
+| `enter` | 构建选中成员（含其依赖）并运行（类似 `pm -l` 的默认动作；无可执行文件时只报告构建结果） |
+| `b` / `B` | 构建选中成员（含其依赖）/ 构建全部成员 |
+| `c` / `C` | 清理选中成员 / 按逆序清理全部成员 |
+| `r` / `R` | 运行选中成员 / 运行启动项目（不重新构建） |
+| `t` | 切换解决方案配置（debug / release 等） |
+| `p` | 切换目标平台（成员声明 platforms 的并集；默认使用各项目自身目标平台） |
+| `s` | 切换解决方案（打开已记住的解决方案列表） |
+| `o` | 用编辑器（默认 VS Code）单独打开选中的子项目 |
+| `O` | 用编辑器（默认 VS Code）打开解决方案所在目录 |
+| `q` / `esc` | 退出（`ctrl+c` 随时退出） |
+
+> `o` / `O` 使用的编辑器命令与 `pm -l` 相同：默认 `code`，可用环境变量 `PM_EDITOR` 覆盖（如 `PM_EDITOR=code-insiders`、`PM_EDITOR="code -n"`）。
 
 ---
 

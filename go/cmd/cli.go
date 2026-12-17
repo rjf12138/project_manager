@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rjf12138/project_manager/core"
+	"github.com/rjf12138/project_manager/tui"
 )
 
 // ===================== 通用辅助 =====================
@@ -407,6 +408,7 @@ func printSlnUsage() {
 	fmt.Println("  pm sln build [project] [-f file] [--config debug|release] [--platform <os>-<arch>] [-r]")
 	fmt.Println("  pm sln clean [project] [-f file] [--platform <os>-<arch>]")
 	fmt.Println("  pm sln run [project] [-f file] [--config debug|release] [-- args...]")
+	fmt.Println("  pm sln tui [file]                        Open solution list/TUI (isolated; alias: open)")
 }
 
 // cmdSln 实现 pm sln <init|add|remove|list|build|clean|run>
@@ -432,10 +434,59 @@ func cmdSln(args []string) error {
 		return slnClean(rest)
 	case "run":
 		return slnRun(rest)
+	case "tui", "open":
+		return slnTUI(rest)
 	default:
 		printSlnUsage()
 		return fmt.Errorf("unknown sln subcommand: %s", sub)
 	}
+}
+
+// slnTUI 打开独立的解决方案界面（与单项目 TUI 隔离）
+func slnTUI(args []string) error {
+	fs := newFlagSet("sln tui")
+	solFile := fs.String("f", "", "solution file (.pmsln)")
+	fs.StringVar(solFile, "solution", "", "solution file (.pmsln)")
+
+	flags, positional := normalizeArgs(args, map[string]bool{
+		"-f": true, "--solution": true, "-solution": true,
+	})
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+	file := strings.TrimSpace(*solFile)
+	if file == "" {
+		file = strings.TrimSpace(firstArg(positional))
+	}
+	if file == "" {
+		// 先尝试从当前目录向上自动发现；找不到时打开已记住的解决方案选择列表
+		found, derr := core.DiscoverSolutionFile(".")
+		if derr != nil {
+			return derr
+		}
+		if found == "" {
+			sol, perr := tui.RunSolutionPicker()
+			if perr != nil {
+				return perr
+			}
+			if sol == nil {
+				return nil
+			}
+			if err := sol.Validate(); err != nil {
+				return err
+			}
+			return tui.RunSolutionTUI(sol)
+		}
+		file = found
+	}
+	sol, err := resolveSolutionArg(file)
+	if err != nil {
+		return err
+	}
+	if err := sol.Validate(); err != nil {
+		return err
+	}
+	return tui.RunSolutionTUI(sol)
 }
 
 // resolveSolutionArg 解析 -f/--solution，未指定时从当前目录向上自动发现 .pmsln
@@ -451,7 +502,12 @@ func resolveSolutionArg(file string) (*core.SolutionFile, error) {
 		}
 		path = found
 	}
-	return core.LoadSolutionFile(path)
+	sol, err := core.LoadSolutionFile(path)
+	if err != nil {
+		return nil, err
+	}
+	_ = core.RegisterSolution(sol.Path)
+	return sol, nil
 }
 
 func slnInit(args []string) error {
@@ -489,6 +545,7 @@ func slnInit(args []string) error {
 	if err := s.Save(); err != nil {
 		return err
 	}
+	_ = core.RegisterSolution(path)
 	fmt.Printf("Created solution file: %s\n", path)
 	return nil
 }

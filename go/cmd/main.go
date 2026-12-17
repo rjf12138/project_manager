@@ -46,6 +46,7 @@ func printHelp() {
 	fmt.Println("  pm sln build [project] [-f file] [--config debug|release] [--platform <os>-<arch>] [-r]")
 	fmt.Println("  pm sln clean [project] [-f file] [--platform <os>-<arch>]")
 	fmt.Println("  pm sln run [project] [-f file] [--config debug|release] [-- args...]")
+	fmt.Println("  pm sln tui [file]                        Open solution list/TUI (isolated; alias: open)")
 	fmt.Println()
 	fmt.Println("Dependencies (project level):")
 	fmt.Println("  pm deps install [name]                    Install all declared dependencies")

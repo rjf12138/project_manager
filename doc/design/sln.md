@@ -1,6 +1,6 @@
 # 解决方案文件（`.pmsln`）
 
-> 状态：**S1/S2 已实现**（`.pmsln` 读写/校验/拓扑、`pm sln init/add/remove/list/build/clean/run`、配置内存覆盖）；S3（项目引用自动注入、TUI 视图、并行构建）未实现。相关文档：[../config.md](../config.md)、[../../usage.md](../../usage.md)、[go-projects.md](go-projects.md)、[windows.md](windows.md)。
+> 状态：**S1/S2 已实现**（`.pmsln` 读写/校验/拓扑、`pm sln init/add/remove/list/build/clean/run`、配置内存覆盖）；**S3 部分实现**（独立解决方案 TUI `pm sln tui` / `pm sln open`、最近使用解决方案注册表与选择/切换列表已完成，与单项目 TUI 隔离；项目引用自动注入、并行构建未实现）。相关文档：[../config.md](../config.md)、[../../usage.md](../../usage.md)、[go-projects.md](go-projects.md)、[windows.md](windows.md)。
 >
 > 决策：使用**自有格式**（JSON），不兼容 VS `.sln`。
 
@@ -81,7 +81,7 @@ pm sln list [-f file]                     # 成员、依赖、启动项目、配
 pm sln build [project] [-f file] [--config debug|release] [--platform <os>-<arch>] [-r]
 pm sln clean [project] [-f file]
 pm sln run [project] [-f file] [--config ...] [-- args...]
-pm sln open [-f file]                     # 可选：注册成员到全局并进入 TUI 项目列表
+pm sln tui [file]                         # 独立解决方案 TUI（别名 pm sln open；不触碰单项目注册表/TUI）
 ```
 
 - **自动发现**：执行 `pm sln <cmd>` 时从当前目录向上查找 `*.pmsln`（同目录多个时要求 `-f` 指定）；`-f/--solution` 显式指定文件。
