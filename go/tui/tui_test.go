@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -45,12 +46,12 @@ func isQuit(cmd tea.Cmd) bool {
 	return reflect.TypeOf(msg).Name() == "quitMsg"
 }
 
-// newTestModel 构造一个与真实环境隔离的 Solution（HOME 指向临时目录），
+// newTestModel 构造一个与真实环境隔离的 Solution（PM_CONFIG_ROOT 指向临时目录），
 // 并创建一个可用的示例项目。
 func newTestModel(t *testing.T) (MainModel, string) {
 	t.Helper()
 
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
 	s := core.NewSolution()
 	if err := s.Init(); err != nil {
 		t.Fatalf("Solution.Init: %v", err)
@@ -113,7 +114,7 @@ func TestMainMenuQuitsWithQ(t *testing.T) {
 
 // 主菜单选择 "Load / Open Project" 应该进入加载页面，而不是空操作。
 func TestMainMenuLoadOpensLoadPage(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
 	s := core.NewSolution()
 	if err := s.Init(); err != nil {
 		t.Fatal(err)
@@ -129,7 +130,7 @@ func TestMainMenuLoadOpensLoadPage(t *testing.T) {
 
 // 在加载页输入路径并回车应能注册项目。
 func TestLoadProjectFromTUI(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
 	s := core.NewSolution()
 	if err := s.Init(); err != nil {
 		t.Fatal(err)
@@ -159,7 +160,7 @@ func TestLoadProjectFromTUI(t *testing.T) {
 
 // 加载不存在的路径应给出错误提示并停留在当前页。
 func TestLoadProjectRejectsBadPath(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
 	s := core.NewSolution()
 	if err := s.Init(); err != nil {
 		t.Fatal(err)
@@ -544,8 +545,14 @@ func TestOpenInEditorRespectsPMEditor(t *testing.T) {
 }
 
 // writeFakeEditor 在 binDir 写入一个名为 name 的可执行脚本，调用时把全部参数写到 marker。
+// Unix 写 sh 脚本；Windows 写 .bat（PATHEXT + cmd /c 启动）。
 func writeFakeEditor(t *testing.T, binDir, name, marker string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		script := fmt.Sprintf("@echo %%* > \"%s\"\r\n", marker)
+		mustWrite(t, filepath.Join(binDir, name+".bat"), script)
+		return
+	}
 	script := fmt.Sprintf("#!/bin/sh\necho \"$@\" > '%s'\n", marker)
 	mustWrite(t, filepath.Join(binDir, name), script)
 	if err := os.Chmod(filepath.Join(binDir, name), 0755); err != nil {
@@ -647,7 +654,7 @@ func TestBuildLogRenderClampsOffset(t *testing.T) {
 
 func newEmptyModel(t *testing.T) (MainModel, *core.Solution) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
 	s := core.NewSolution()
 	if err := s.Init(); err != nil {
 		t.Fatalf("Solution.Init: %v", err)
@@ -905,6 +912,80 @@ func TestDepsListCursorAfterUninstall(t *testing.T) {
 	got = model.(MainModel)
 	if got.page != PageDepsList {
 		t.Errorf("page = %v, want PageDepsList", got.page)
+	}
+}
+
+// Go 项目：主菜单/配置页显示 Go 信息、隐藏 C++ 专属行，并支持切换模式保存。
+func TestGoProjectConfigPageAndSave(t *testing.T) {
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
+	s := core.NewSolution()
+	if err := s.Init(); err != nil {
+		t.Fatal(err)
+	}
+	parent := t.TempDir()
+	full, err := core.CreateProjectWithType("godemo", parent, "go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LoadProject(full); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewMainModel(s)
+	m.pm.SetBuiltinDir("")
+	m.ready = true
+	m.width, m.height = 100, 40
+
+	m.page = PageMainMenu
+	mainView := m.View()
+	if !strings.Contains(mainView, "Go") || strings.Contains(mainView, "C++17") {
+		t.Errorf("main menu should show Go info instead of C++:\n%s", mainView)
+	}
+
+	m.page = PageConfig
+	active := m.solution.ActiveProject()
+	if active == nil {
+		t.Fatal("expected active project")
+	}
+	m.editingCfg = active.Config()
+	m.cursor = 0
+
+	rows := m.configRows()
+	if len(rows) != 7 {
+		t.Fatalf("go config rows = %d, want 7", len(rows))
+	}
+	view := m.View()
+	if strings.Contains(view, "C++ Standard") || strings.Contains(view, "Generate Type") {
+		t.Errorf("go config page should hide C++ rows:\n%s", view)
+	}
+	if !strings.Contains(view, "Go Entry") {
+		t.Errorf("go config page should show Go Entry:\n%s", view)
+	}
+
+	// "g" 对 Go 项目无效
+	model, _ := m.Update(runeMsg("g"))
+	got := model.(MainModel)
+	if got.editingCfg.GenerateType != m.editingCfg.GenerateType {
+		t.Errorf("g shortcut should be ignored for Go projects")
+	}
+
+	// 切换构建模式并保存
+	model, _ = got.Update(runeMsg("b"))
+	got = model.(MainModel)
+	if got.editingCfg.BuildMode != core.BuildModeRelease {
+		t.Errorf("build mode = %q, want release", got.editingCfg.BuildMode)
+	}
+	model, _ = got.Update(runeMsg("s"))
+	got = model.(MainModel)
+	if got.cfgModified {
+		t.Errorf("cfgModified should be false after save")
+	}
+	reloaded, err := core.LoadProject(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Config().BuildMode != core.BuildModeRelease {
+		t.Errorf("saved build mode = %q, want release", reloaded.Config().BuildMode)
 	}
 }
 

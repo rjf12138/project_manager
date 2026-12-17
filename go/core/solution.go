@@ -9,8 +9,12 @@ import (
 	"strings"
 )
 
-// ConfigRoot 返回全局配置根目录 ~/.project_manager
+// ConfigRoot 返回全局配置根目录 ~/.project_manager；
+// 可用环境变量 PM_CONFIG_ROOT 覆盖（测试隔离 / 自定义配置位置）。
 func ConfigRoot() string {
+	if root := strings.TrimSpace(os.Getenv("PM_CONFIG_ROOT")); root != "" {
+		return root
+	}
 	home, _ := os.UserHomeDir()
 	if home == "" {
 		home = "/tmp"
@@ -48,9 +52,14 @@ func (s *Solution) ConfigDir() string {
 	return s.configDir
 }
 
-// CreateProject 创建新项目
+// CreateProject 创建新项目（默认 C++ / CMake 项目）
 func (s *Solution) CreateProject(projName, parentPath string) error {
-	fullPath, err := CreateProject(projName, parentPath)
+	return s.CreateProjectWithType(projName, parentPath, "")
+}
+
+// CreateProjectWithType 创建新项目（"cpp" 或 "go"）
+func (s *Solution) CreateProjectWithType(projName, parentPath, projectType string) error {
+	fullPath, err := CreateProjectWithType(projName, parentPath, projectType)
 	if err != nil {
 		return err
 	}

@@ -37,6 +37,79 @@ type PackageManifest struct {
 	// LibDirs 包内的库目录（相对包根）。目录下有 debug/、release/ 时按构建模式安装到
 	// lib/<mode>/；否则整目录搬到 lib/<pkg>/ 并自动登记为库目录。缺省为 ["lib"]。
 	LibDirs []string `json:"lib_dirs,omitempty"`
+
+	// Platforms 本包提供的平台列表（<os>-<arch> 或 any）；缺省视为 ["any"]（旧包语义）。
+	Platforms []string `json:"platforms,omitempty"`
+	// PlatformLinkLibs 分平台的额外链接库，与 LinkLibs 取并集。
+	PlatformLinkLibs map[string][]string `json:"platform_link_libs,omitempty"`
+}
+
+// PlatformsOrDefault 返回规范化后的平台列表；未声明时为 ["any"]（旧包语义）。
+func (m PackageManifest) PlatformsOrDefault() []string {
+	if len(m.Platforms) == 0 {
+		return []string{PlatformAny}
+	}
+	out := make([]string, 0, len(m.Platforms))
+	for _, raw := range m.Platforms {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if norm := normalizePlatformOrEmpty(raw); norm != "" {
+			out = append(out, norm)
+		} else {
+			out = append(out, raw)
+		}
+	}
+	if len(out) == 0 {
+		return []string{PlatformAny}
+	}
+	return out
+}
+
+// SupportsPlatform 判断包是否支持指定目标平台（声明 any 或未声明视为支持所有平台）。
+func (m PackageManifest) SupportsPlatform(platform string) bool {
+	target := normalizePlatformOrEmpty(platform)
+	if target == "" {
+		target = strings.TrimSpace(platform)
+	}
+	for _, p := range m.PlatformsOrDefault() {
+		if p == PlatformAny || p == target {
+			return true
+		}
+	}
+	return false
+}
+
+// LinkLibsForPlatform 返回 link_libs 与目标平台 platform_link_libs 的并集（去重保序）。
+func (m PackageManifest) LinkLibsForPlatform(platform string) []string {
+	target := normalizePlatformOrEmpty(platform)
+	if target == "" {
+		target = strings.TrimSpace(platform)
+	}
+	seen := make(map[string]bool)
+	var out []string
+	add := func(libs []string) {
+		for _, l := range libs {
+			l = strings.TrimSpace(l)
+			if l == "" || seen[l] {
+				continue
+			}
+			seen[l] = true
+			out = append(out, l)
+		}
+	}
+	add(m.LinkLibs)
+	for key, libs := range m.PlatformLinkLibs {
+		k := normalizePlatformOrEmpty(key)
+		if k == "" {
+			k = strings.TrimSpace(key)
+		}
+		if k == PlatformAny || k == target {
+			add(libs)
+		}
+	}
+	return out
 }
 
 // PackageInfo 本地仓库中一个已存在的包
@@ -90,6 +163,7 @@ type PackageTarget struct {
 	LibDebug   string
 	LibRelease string
 	BuildMode  BuildMode
+	Platform   string // 目标平台（<os>-<arch>）；空表示按宿主/旧行为
 }
 
 // PackageManager 管理本地包仓库。
@@ -164,8 +238,9 @@ func (pm *PackageManager) isBuiltinFile(file string) bool {
 
 // CreateOptions 打包选项
 type CreateOptions struct {
-	OutFile string // 输出路径；为空时输出到仓库目录 <name>-<version>.pm
-	Force   bool   // 允许覆盖仓库中已存在的同名同版本包
+	OutFile   string   // 输出路径；为空时输出到仓库目录 <name>-<version>.pm
+	Force     bool     // 允许覆盖仓库中已存在的同名同版本包
+	Platforms []string // 声明包支持的平台（<os>-<arch> 或 any）；为空时沿用 manifest.json
 }
 
 // CreatePackage 把一个目录打包成 .pm 文件（tar.gz）。
@@ -207,6 +282,24 @@ func (pm *PackageManager) CreatePackageWithOptions(srcDir string, opts CreateOpt
 	}
 	if strings.TrimSpace(manifest.Version) == "" {
 		manifest.Version = "0.1.0"
+	}
+	if len(opts.Platforms) > 0 {
+		platforms := make([]string, 0, len(opts.Platforms))
+		for _, raw := range opts.Platforms {
+			raw = strings.TrimSpace(raw)
+			if raw == "" {
+				continue
+			}
+			norm, perr := NormalizePlatform(raw)
+			if perr != nil {
+				return "", fmt.Errorf("invalid platform %q: %w", raw, perr)
+			}
+			platforms = append(platforms, norm)
+		}
+		if len(platforms) == 0 {
+			return "", fmt.Errorf("platform list is empty")
+		}
+		manifest.Platforms = platforms
 	}
 
 	manifestData, err := json.MarshalIndent(manifest, "", "  ")
@@ -937,6 +1030,7 @@ type InstallResult struct {
 	Manifest    PackageManifest
 	IncludeDirs []string
 	LibDirs     []string
+	Platform    string // 本次安装选择的目标平台
 }
 
 // Install 把单个包安装到目标目录（头文件 -> extern_inc，库 -> lib/debug|release）
@@ -975,7 +1069,15 @@ func (pm *PackageManager) InstallOne(dep Dependency, target PackageTarget) (*Ins
 		return nil, err
 	}
 
-	res := &InstallResult{Manifest: *manifest}
+	platform := normalizePlatformOrEmpty(target.Platform)
+	if platform == "" {
+		platform = HostPlatform()
+	}
+	if !manifest.SupportsPlatform(platform) {
+		return nil, fmt.Errorf("package %s@%s does not support platform %s (available: %s)",
+			manifest.Name, manifest.Version, platform, strings.Join(manifest.PlatformsOrDefault(), ", "))
+	}
+	res := &InstallResult{Manifest: *manifest, Platform: platform}
 
 	// extern_inc/<pkg> 完全由该包所有：先清空，避免旧版本删掉的头文件残留下来
 	pkgIncRoot := filepath.Join(target.ExternInc, manifest.Name)
@@ -1026,12 +1128,17 @@ func (pm *PackageManager) InstallOne(dep Dependency, target PackageTarget) (*Ins
 			continue
 		}
 
+		// 新布局：lib/<platform>/<mode>/ 优先；旧布局 lib/<mode>/ 回退（视为 any）
+		platformDebug := filepath.Join(src, platform, "debug")
+		platformRelease := filepath.Join(src, platform, "release")
 		debugSrc := filepath.Join(src, "debug")
 		releaseSrc := filepath.Join(src, "release")
 
+		if dirExists(platformDebug) || dirExists(platformRelease) {
+			debugSrc, releaseSrc = platformDebug, platformRelease
+		}
 		if dirExists(debugSrc) || dirExists(releaseSrc) {
-			// 约定布局：按构建模式分别落到 lib/debug 与 lib/release，
-			// 这两条路径生成器已默认加入 link_directories，无需登记。
+			// 约定布局：按构建模式分别落到目标平台的 lib/<mode> 目录。
 			// 某一侧缺失时用另一侧补齐，保证两种模式都能链接。
 			if !dirExists(debugSrc) {
 				debugSrc = releaseSrc
@@ -1156,11 +1263,16 @@ func manifestsOf(results []InstallResult) []PackageManifest {
 // InstallToProject 把包（含递归依赖）安装到项目，
 // 并自动把依赖、链接库、以及包贡献的额外目录登记进项目配置。
 func (pm *PackageManager) InstallToProject(p *Project, dep Dependency) ([]PackageManifest, error) {
+	return pm.InstallToProjectForPlatform(p, dep, "")
+}
+
+// InstallToProjectForPlatform 按指定目标平台把包安装到项目（platform 为空时使用项目目标平台）。
+func (pm *PackageManager) InstallToProjectForPlatform(p *Project, dep Dependency, platform string) ([]PackageManifest, error) {
 	if p == nil || !p.IsLoaded() {
 		return nil, fmt.Errorf("project not loaded")
 	}
 
-	results, err := pm.installAll([]Dependency{dep}, p.PackageTarget())
+	results, err := pm.installAll([]Dependency{dep}, p.PackageTargetForPlatform(platform))
 	manifests := manifestsOf(results)
 	if err != nil {
 		return manifests, err
@@ -1174,12 +1286,18 @@ func (pm *PackageManager) InstallToProject(p *Project, dep Dependency) ([]Packag
 
 // InstallProjectDeps 安装项目配置中声明的所有依赖
 func (pm *PackageManager) InstallProjectDeps(p *Project) ([]PackageManifest, error) {
+	return pm.InstallProjectDepsForPlatform(p, "")
+}
+
+// InstallProjectDepsForPlatform 按指定目标平台安装项目声明的所有依赖
+// （platform 为空时使用项目目标平台）。
+func (pm *PackageManager) InstallProjectDepsForPlatform(p *Project, platform string) ([]PackageManifest, error) {
 	if p == nil || !p.IsLoaded() {
 		return nil, fmt.Errorf("project not loaded")
 	}
 
 	cfg := p.Config()
-	results, err := pm.installAll(cfg.Dependencies, p.PackageTarget())
+	results, err := pm.installAll(cfg.Dependencies, p.PackageTargetForPlatform(platform))
 	manifests := manifestsOf(results)
 	if err != nil {
 		return manifests, err

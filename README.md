@@ -12,7 +12,10 @@ pm run demo         # 运行 → Hello from demo!
 ## 特性
 
 - **配置驱动**：项目用根目录的 `.pmconfig/` 目录（`config.json`）描述目录、构建模式、依赖，`CMakeLists.txt` 由工具生成，不用手写。
-- **构建钩子**：在 `.pmconfig/` 下放 `pre_build.sh` / `post_build.sh` 即可在编译前后自动执行。
+- **多语言**：支持 C/C++（CMake）与 Go 项目（`pm init <name> --type go`），统一构建 / 运行 / TUI；
+  Go 项目依赖交给 `go` 工具链（`go.mod`）。
+- **解决方案文件**：自有的 `.pmsln`（`pm sln ...`）组织多项目、配置映射、启动项目与依赖拓扑构建，随仓库共享。
+- **构建钩子**：在 `.pmconfig/` 下放 `pre_build.sh` / `post_build.sh` 即可在编译前后自动执行（Windows 可用 `.bat`/`.cmd`/`.ps1`）。
 - **项目生命周期**：`init` / `load` / `list` / `remove` / `build` / `clean` / `run`。
 - **本地包仓库**：把库打包成 `.pm`，别的项目一条命令安装，**依赖库、头文件目录、库目录自动写进配置**。
 - **完整性校验**：每个包带 sha256 摘要，安装前校验，半包/被篡改的包不会进入项目。
@@ -46,6 +49,15 @@ pm run demo         # 运行 → Hello from demo!
 
 首次 `./build.sh` 会编译 `third_party/` 下的内置包（gtest 约 10 秒），之后按源码哈希缓存。
 源码都在仓库里，**整个构建过程不需要联网**。
+
+Windows 上使用 PowerShell 脚本 `build.ps1`（命令与 `build.sh` 对齐，产物为 `output\<mode>\bin\pm.exe`）：
+
+```powershell
+.\build.ps1                  # debug 构建（含内置第三方包）
+.\build.ps1 -Release         # release 构建
+.\build.ps1 test             # 运行单元测试
+.\build.ps1 run list         # 构建后直接执行 pm list
+```
 
 产物是**单个可执行文件**（可用 `CGO_ENABLED=0` 静态构建），把它放进 `PATH` 即可：
 

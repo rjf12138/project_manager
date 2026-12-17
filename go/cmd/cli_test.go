@@ -3,16 +3,17 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/rjf12138/project_manager/core"
 )
 
-// newStatusProject 创建一个隔离的临时项目（HOME 指向临时目录）
+// newStatusProject 创建一个隔离的临时项目（PM_CONFIG_ROOT 指向临时目录）
 func newStatusProject(t *testing.T) *core.Project {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
 
 	full, err := core.CreateProject("Status", t.TempDir())
 	if err != nil {
@@ -23,6 +24,127 @@ func newStatusProject(t *testing.T) *core.Project {
 		t.Fatalf("LoadProject: %v", err)
 	}
 	return proj
+}
+
+// pm init --type go 创建 Go 项目并写入 Go 配置。
+func TestCmdInitGoProject(t *testing.T) {
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
+	parent := t.TempDir()
+
+	if err := cmdInit([]string{"gocli", parent, "--type", "go"}); err != nil {
+		t.Fatalf("cmdInit: %v", err)
+	}
+	full := filepath.Join(parent, "gocli")
+	if _, err := os.Stat(filepath.Join(full, "go.mod")); err != nil {
+		t.Errorf("go.mod missing: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(full, ".pmconfig", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"build_system": "go"`) {
+		t.Errorf("config does not mark build_system=go:\n%s", data)
+	}
+}
+
+// Go 项目拒绝 pm deps / pkg install（依赖由 go 工具链管理）。
+func TestRejectGoProjectDeps(t *testing.T) {
+	parent := t.TempDir()
+	full, err := core.CreateProjectWithType("GoDeps", parent, "go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := core.LoadProject(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rejectGoProjectDeps(proj, "pm deps install"); err == nil || !strings.Contains(err.Error(), "Go toolchain") {
+		t.Errorf("expected Go-toolchain error, got %v", err)
+	}
+
+	cppFull, err := core.CreateProject("CppDeps", parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cppProj, err := core.LoadProject(cppFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rejectGoProjectDeps(cppProj, "pm deps install"); err != nil {
+		t.Errorf("C++ project should not be rejected: %v", err)
+	}
+}
+
+// pm sln init/add/list/remove 读写 .pmsln，并在子目录自动发现。
+func TestSlnCommandsBasic(t *testing.T) {
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
+	ws := t.TempDir()
+	projA, err := core.CreateProject("alpha", ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projB, err := core.CreateProject("beta", ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cmdSln([]string{"init", "demo", ws}); err != nil {
+		t.Fatalf("sln init: %v", err)
+	}
+	slnFile := filepath.Join(ws, "demo.pmsln")
+	if _, err := os.Stat(slnFile); err != nil {
+		t.Fatalf("solution file missing: %v", err)
+	}
+	if err := cmdSln([]string{"add", projA, "-f", slnFile}); err != nil {
+		t.Fatalf("sln add alpha: %v", err)
+	}
+	if err := cmdSln([]string{"add", projB, "-f", slnFile, "--startup"}); err != nil {
+		t.Fatalf("sln add beta: %v", err)
+	}
+	if err := cmdSln([]string{"list", "-f", slnFile}); err != nil {
+		t.Fatalf("sln list: %v", err)
+	}
+
+	sol, err := core.LoadSolutionFile(slnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sol.Projects) != 2 || sol.StartupProject != "beta" {
+		t.Errorf("unexpected solution: %+v", sol)
+	}
+	for _, m := range sol.Projects {
+		if filepath.IsAbs(m.Path) {
+			t.Errorf("member path should be relative, got %q", m.Path)
+		}
+	}
+
+	if err := cmdSln([]string{"remove", "alpha", "-f", slnFile}); err != nil {
+		t.Fatalf("sln remove: %v", err)
+	}
+	sol, err = core.LoadSolutionFile(slnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sol.Projects) != 1 || sol.Projects[0].Name != "beta" {
+		t.Errorf("unexpected solution after remove: %+v", sol)
+	}
+
+	// 子目录自动发现
+	sub := filepath.Join(ws, "sub")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	oldwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(sub); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(oldwd)
+	if err := cmdSln([]string{"list"}); err != nil {
+		t.Errorf("sln list from subdir: %v", err)
+	}
 }
 
 func writeTestFile(t *testing.T, p, content string) {

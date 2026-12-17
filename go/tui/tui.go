@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -61,6 +62,53 @@ const (
 	configRowSrcDirs
 	configRowCount
 )
+
+// configRow 配置页的一行：显示文本与回车动作
+type configRow struct {
+	line   string
+	action string // deps / libs / lib_dirs / inc_dirs / src_dirs
+}
+
+// configRows 根据项目类型生成配置页行列表。
+// C++ 项目的行顺序与 configRow* 常量保持一致。
+func (m MainModel) configRows() []configRow {
+	cfg := m.editingCfg
+	if core.BuildSystemOf(cfg) == "go" {
+		entry := "."
+		tags := "(none)"
+		if cfg.Go != nil {
+			if strings.TrimSpace(cfg.Go.Entry) != "" {
+				entry = cfg.Go.Entry
+			}
+			if len(cfg.Go.BuildTags) > 0 {
+				tags = strings.Join(cfg.Go.BuildTags, ",")
+			}
+		}
+		return []configRow{
+			{line: fmt.Sprintf("Name:          %s", cfg.Name)},
+			{line: fmt.Sprintf("Version:       %s", cfg.Version)},
+			{line: fmt.Sprintf("Path:          %s", cfg.Path)},
+			{line: fmt.Sprintf("Build Mode:    %s  [b]", cfg.BuildMode)},
+			{line: fmt.Sprintf("Go Entry:      %s", entry)},
+			{line: fmt.Sprintf("Build Tags:    %s", tags)},
+			{line: fmt.Sprintf("Main File:     %s  [f]", cfg.MainFile)},
+		}
+	}
+	return []configRow{
+		{line: fmt.Sprintf("Name:          %s", cfg.Name)},
+		{line: fmt.Sprintf("Version:       %s", cfg.Version)},
+		{line: fmt.Sprintf("Path:          %s", cfg.Path)},
+		{line: fmt.Sprintf("Build Mode:    %s  [b]", cfg.BuildMode)},
+		{line: fmt.Sprintf("Generate Type: %s  [g]", cfg.GenerateType)},
+		{line: fmt.Sprintf("C++ Standard:  C++%d", cfg.CXXStandard)},
+		{line: fmt.Sprintf("Main File:     %s  [f]", cfg.MainFile)},
+		{line: fmt.Sprintf("Dependencies:  %d installed  [enter]", len(cfg.Dependencies)), action: "deps"},
+		{line: fmt.Sprintf("Libraries:     %v  [enter]", cfg.LegacyDeps.Libs), action: "libs"},
+		{line: fmt.Sprintf("Lib Dirs:      %v  [enter]", cfg.LegacyDeps.LibDirs), action: "lib_dirs"},
+		{line: fmt.Sprintf("Include Dirs:  %v  [enter]", cfg.LegacyDeps.IncDirs), action: "inc_dirs"},
+		{line: fmt.Sprintf("Source Dirs:   %v  [enter]", cfg.SourceDirs), action: "src_dirs"},
+	}
+}
 
 type MainModel struct {
 	solution *core.Solution
@@ -526,7 +574,7 @@ func (m MainModel) getMenuLength() int {
 		n += 1 // quit
 		return n
 	case PageConfig:
-		return int(configRowCount)
+		return len(m.configRows())
 	case PageBuild:
 		return 4
 	case PageList:
@@ -768,6 +816,9 @@ func (m MainModel) handleConfigShortcut(key string) (tea.Model, tea.Cmd) {
 		m.editingCfg.BuildMode = toggleBuildMode(m.editingCfg.BuildMode)
 		m.cfgModified = true
 	case "g":
+		if core.BuildSystemOf(m.editingCfg) == "go" {
+			return m, nil
+		}
 		m.editingCfg.GenerateType = cycleGenerateType(m.editingCfg.GenerateType)
 		m.cfgModified = true
 	case "f":
@@ -811,25 +862,29 @@ func (m MainModel) handleConfigShortcut(key string) (tea.Model, tea.Cmd) {
 }
 
 func (m MainModel) handleConfigEnter() (tea.Model, tea.Cmd) {
-	switch m.cursor {
-	case configRowDependencies:
+	rows := m.configRows()
+	if m.cursor < 0 || m.cursor >= len(rows) {
+		return m, nil
+	}
+	switch rows[m.cursor].action {
+	case "deps":
 		return m.enterDepsList()
-	case configRowLibs:
+	case "libs":
 		m.page = PageDepsEdit
 		m.cfgEditMode = "libs"
 		m.cfgEditCursor = 0
 		return m, nil
-	case configRowLibDirs:
+	case "lib_dirs":
 		m.page = PageLibDirsEdit
 		m.cfgEditMode = "lib_dirs"
 		m.cfgEditCursor = 0
 		return m, nil
-	case configRowIncDirs:
+	case "inc_dirs":
 		m.page = PageIncDirsEdit
 		m.cfgEditMode = "inc_dirs"
 		m.cfgEditCursor = 0
 		return m, nil
-	case configRowSrcDirs:
+	case "src_dirs":
 		m.page = PageSrcDirsEdit
 		m.cfgEditMode = "src_dirs"
 		m.cfgEditCursor = 0
@@ -1339,9 +1394,18 @@ func (m MainModel) renderMainMenu() string {
 		cfg := active.Config()
 		sb.WriteString(activeStyle.Render(fmt.Sprintf("◆ Active: %s  [%s]", cfg.Name, cfg.BuildMode)) + "\n")
 		sb.WriteString(fmt.Sprintf("  Path:     %s\n", cfg.Path))
-		sb.WriteString(fmt.Sprintf("  Version:  %s  |  C++%d  |  %s\n", cfg.Version, cfg.CXXStandard, cfg.GenerateType))
-		sb.WriteString(fmt.Sprintf("  Main:     %s\n", cfg.MainFile))
-		sb.WriteString(fmt.Sprintf("  Deps: %d  |  Targets: %d\n\n", len(cfg.Dependencies), len(cfg.Targets)))
+		if core.BuildSystemOf(cfg) == "go" {
+			entry := strings.TrimSpace(active.GoOptions().Entry)
+			if entry == "" {
+				entry = "."
+			}
+			sb.WriteString(fmt.Sprintf("  Version:  %s  |  Go  |  entry %s\n", cfg.Version, entry))
+			sb.WriteString(fmt.Sprintf("  Main:     %s\n\n", cfg.MainFile))
+		} else {
+			sb.WriteString(fmt.Sprintf("  Version:  %s  |  C++%d  |  %s\n", cfg.Version, cfg.CXXStandard, cfg.GenerateType))
+			sb.WriteString(fmt.Sprintf("  Main:     %s\n", cfg.MainFile))
+			sb.WriteString(fmt.Sprintf("  Deps: %d  |  Targets: %d\n\n", len(cfg.Dependencies), len(cfg.Targets)))
+		}
 	} else {
 		sb.WriteString(dimStyle.Render("◇ No active project") + "\n\n")
 	}
@@ -1478,25 +1542,13 @@ func (m MainModel) renderConfigPage() string {
 	sb.WriteString(titleStyle.Render("Configure") + "\n\n")
 
 	cfg := m.editingCfg
-	lines := []string{
-		fmt.Sprintf("Name:          %s", cfg.Name),
-		fmt.Sprintf("Version:       %s", cfg.Version),
-		fmt.Sprintf("Path:          %s", cfg.Path),
-		fmt.Sprintf("Build Mode:    %s  [b]", cfg.BuildMode),
-		fmt.Sprintf("Generate Type: %s  [g]", cfg.GenerateType),
-		fmt.Sprintf("C++ Standard:  C++%d", cfg.CXXStandard),
-		fmt.Sprintf("Main File:     %s  [f]", cfg.MainFile),
-		fmt.Sprintf("Dependencies:  %d installed  [enter]", len(cfg.Dependencies)),
-		fmt.Sprintf("Libraries:     %v  [enter]", cfg.LegacyDeps.Libs),
-		fmt.Sprintf("Lib Dirs:      %v  [enter]", cfg.LegacyDeps.LibDirs),
-		fmt.Sprintf("Include Dirs:  %v  [enter]", cfg.LegacyDeps.IncDirs),
-		fmt.Sprintf("Source Dirs:   %v  [enter]", cfg.SourceDirs),
-	}
-	for i, line := range lines {
+	isGo := core.BuildSystemOf(cfg) == "go"
+	rows := m.configRows()
+	for i, row := range rows {
 		if i == m.cursor {
-			sb.WriteString(cursorStyle.Render(fmt.Sprintf(" ▶ %s", line)) + "\n")
+			sb.WriteString(cursorStyle.Render(fmt.Sprintf(" ▶ %s", row.line)) + "\n")
 		} else {
-			sb.WriteString(normalStyle.Render(fmt.Sprintf("   %s", line)) + "\n")
+			sb.WriteString(normalStyle.Render(fmt.Sprintf("   %s", row.line)) + "\n")
 		}
 	}
 
@@ -1504,11 +1556,20 @@ func (m MainModel) renderConfigPage() string {
 	if m.cfgModified {
 		sb.WriteString(dimStyle.Render("  * Modified\n"))
 	}
-	sb.WriteString(dimStyle.Render("  Libraries / Lib Dirs / Include Dirs are filled automatically by 'pm pkg install'"))
-	if m.directMode {
-		sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/g/f/s/c shortcuts • q quit"))
+	if isGo {
+		sb.WriteString(dimStyle.Render("  Dependencies are managed by go.mod (use 'go get' / 'go mod tidy')"))
+		if m.directMode {
+			sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/f/s/c shortcuts • q quit"))
+		} else {
+			sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/f/s/c shortcuts • esc cancel"))
+		}
 	} else {
-		sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/g/f/s/c shortcuts • esc cancel"))
+		sb.WriteString(dimStyle.Render("  Libraries / Lib Dirs / Include Dirs are filled automatically by 'pm pkg install'"))
+		if m.directMode {
+			sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/g/f/s/c shortcuts • q quit"))
+		} else {
+			sb.WriteString(helpStyle.Render("\n↑↓ move cursor • b/g/f/s/c shortcuts • esc cancel"))
+		}
 	}
 	sb.WriteString(m.renderStatus())
 	return sb.String()
@@ -1777,7 +1838,14 @@ func openInEditor(path string) error {
 	}
 
 	args := append(extraArgs, path)
-	cmd := exec.Command(bin, args...)
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		// Windows 上 code 等命令通常是 .cmd 批处理包装，需要经 cmd /c 启动
+		cmdArgs := append([]string{"/c", bin}, args...)
+		cmd = exec.Command("cmd", cmdArgs...)
+	} else {
+		cmd = exec.Command(bin, args...)
+	}
 	// 后台启动，不等待：code CLI 会把请求交给 VS Code 实例后自行退出
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to launch %s: %w", exe, err)

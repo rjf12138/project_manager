@@ -116,6 +116,15 @@ func resolveProject(s *core.Solution, name string) (*core.Project, error) {
 	return nil, fmt.Errorf("project not found: %s", name)
 }
 
+// rejectGoProjectDeps 拒绝在 Go 项目上执行 pm 的依赖/包安装操作：
+// Go 项目的依赖统一由 go 工具链（go.mod / go get / go mod tidy）管理。
+func rejectGoProjectDeps(proj *core.Project, op string) error {
+	if proj == nil || core.BuildSystemOf(proj.Config()) != "go" {
+		return nil
+	}
+	return fmt.Errorf("Go projects manage dependencies with the Go toolchain (use 'go get' / 'go mod tidy'); '%s' is not supported for Go projects", op)
+}
+
 // parsePkgSpec 解析 <name> 或 <name>@<version>
 func parsePkgSpec(spec string) core.Dependency {
 	spec = strings.TrimSpace(spec)
@@ -127,19 +136,22 @@ func parsePkgSpec(spec string) core.Dependency {
 
 // ===================== 项目管理 =====================
 
-// cmdInit 实现 pm init <name> [parent-path]
+// cmdInit 实现 pm init <name> [parent-path] [--type cpp|go]
 func cmdInit(args []string) error {
 	fs := newFlagSet("init")
 	parent := fs.String("path", ".", "parent directory of the new project")
 	fs.StringVar(parent, "p", ".", "parent directory of the new project")
+	projectType := fs.String("type", "cpp", "project type: cpp or go")
 
-	flags, positional := normalizeArgs(args, map[string]bool{"-path": true, "--path": true, "-p": true})
+	flags, positional := normalizeArgs(args, map[string]bool{
+		"-path": true, "--path": true, "-p": true, "-type": true, "--type": true,
+	})
 	if err := fs.Parse(flags); err != nil {
 		return err
 	}
 
 	if len(positional) < 1 {
-		return fmt.Errorf("usage: pm init <name> [parent-path]")
+		return fmt.Errorf("usage: pm init <name> [parent-path] [--type cpp|go]")
 	}
 	name := positional[0]
 	parentPath := *parent
@@ -152,7 +164,7 @@ func cmdInit(args []string) error {
 		return err
 	}
 
-	if err := s.CreateProject(name, parentPath); err != nil {
+	if err := s.CreateProjectWithType(name, parentPath, *projectType); err != nil {
 		return err
 	}
 
@@ -207,11 +219,16 @@ func cmdList(args []string) error {
 		}
 
 		mode := "-"
+		projType := "-"
 		if proj := s.GetProject(p); proj != nil {
 			mode = string(proj.Config().BuildMode)
+			projType = core.BuildSystemOf(proj.Config())
+			if projType == "cmake" {
+				projType = "cpp"
+			}
 		}
 
-		fmt.Printf("%s%-20s %-8s %s\n", marker, s.ProjectNameFromPath(p), mode, p)
+		fmt.Printf("%s%-20s %-6s %-8s %s\n", marker, s.ProjectNameFromPath(p), projType, mode, p)
 	}
 	return nil
 }
@@ -243,15 +260,18 @@ func cmdRemove(args []string) error {
 
 // ===================== 构建 / 运行 =====================
 
-// cmdBuild 实现 pm build [name] [-t debug|release] [-r]
+// cmdBuild 实现 pm build [name] [-t debug|release] [-r] [--platform <os>-<arch>]
 func cmdBuild(args []string) error {
 	fs := newFlagSet("build")
 	mode := fs.String("t", "", "build mode: debug or release")
 	fs.StringVar(mode, "type", "", "build mode: debug or release")
 	rebuild := fs.Bool("r", false, "clean before building")
 	fs.BoolVar(rebuild, "rebuild", false, "clean before building")
+	platform := fs.String("platform", "", "target platform (<os>-<arch>), e.g. windows-amd64")
 
-	flags, positional := normalizeArgs(args, map[string]bool{"-t": true, "--type": true})
+	flags, positional := normalizeArgs(args, map[string]bool{
+		"-t": true, "--type": true, "-platform": true, "--platform": true,
+	})
 	if err := fs.Parse(flags); err != nil {
 		return err
 	}
@@ -284,28 +304,49 @@ func cmdBuild(args []string) error {
 	cfg := proj.Config()
 	s.SetActiveProject(cfg.Path)
 
-	fmt.Printf("Building %s [%s]%s...\n", cfg.Name, cfg.BuildMode, map[bool]string{true: " (clean)", false: ""}[*rebuild])
-	if err := proj.Build(*rebuild); err != nil {
+	targetPlatform, err := proj.EffectiveBuildPlatform(*platform)
+	if err != nil {
 		return err
 	}
 
-	fmt.Printf("Build succeeded: %s\n", proj.ResolveExecutable())
+	platformNote := ""
+	if strings.TrimSpace(*platform) != "" || proj.PlatformLayoutEnabled() {
+		platformNote = " (" + targetPlatform + ")"
+	}
+	fmt.Printf("Building %s [%s]%s%s...\n", cfg.Name, cfg.BuildMode, platformNote,
+		map[bool]string{true: " (clean)", false: ""}[*rebuild])
+	if err := proj.BuildForPlatform(targetPlatform, *rebuild); err != nil {
+		return err
+	}
+
+	fmt.Printf("Build succeeded: %s\n", proj.ResolveExecutableForPlatform(targetPlatform))
 	return nil
 }
 
-// cmdClean 实现 pm clean [name]
+// cmdClean 实现 pm clean [name] [--platform <os>-<arch>]
 func cmdClean(args []string) error {
+	fs := newFlagSet("clean")
+	platform := fs.String("platform", "", "target platform (<os>-<arch>)")
+	flags, positional := normalizeArgs(args, map[string]bool{"-platform": true, "--platform": true})
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+
 	s, _, err := mustSolution()
 	if err != nil {
 		return err
 	}
 
-	proj, err := resolveProject(s, firstArg(args))
+	proj, err := resolveProject(s, firstArg(positional))
 	if err != nil {
 		return err
 	}
 
-	if err := proj.Clean(); err != nil {
+	targetPlatform, err := proj.EffectiveBuildPlatform(*platform)
+	if err != nil {
+		return err
+	}
+	if err := proj.CleanForPlatform(targetPlatform); err != nil {
 		return err
 	}
 
@@ -352,6 +393,435 @@ func cmdRun(args []string) error {
 	}
 	fmt.Printf("Running %s...\n", exe)
 
+	return proj.Run()
+}
+
+// ===================== 解决方案文件（.pmsln） =====================
+
+func printSlnUsage() {
+	fmt.Println("Usage:")
+	fmt.Println("  pm sln init <name> [dir]                 Create <name>.pmsln (default dir: .)")
+	fmt.Println("  pm sln add <project-path> [--name N] [--startup] [-f file]")
+	fmt.Println("  pm sln remove <name> [-f file]")
+	fmt.Println("  pm sln list [-f file]                    List members/dependencies/configurations")
+	fmt.Println("  pm sln build [project] [-f file] [--config debug|release] [--platform <os>-<arch>] [-r]")
+	fmt.Println("  pm sln clean [project] [-f file] [--platform <os>-<arch>]")
+	fmt.Println("  pm sln run [project] [-f file] [--config debug|release] [-- args...]")
+}
+
+// cmdSln 实现 pm sln <init|add|remove|list|build|clean|run>
+func cmdSln(args []string) error {
+	if len(args) < 1 {
+		printSlnUsage()
+		return fmt.Errorf("missing sln subcommand")
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "init":
+		return slnInit(rest)
+	case "add":
+		return slnAdd(rest)
+	case "remove", "rm":
+		return slnRemove(rest)
+	case "list", "ls":
+		return slnList(rest)
+	case "build":
+		return slnBuild(rest)
+	case "clean":
+		return slnClean(rest)
+	case "run":
+		return slnRun(rest)
+	default:
+		printSlnUsage()
+		return fmt.Errorf("unknown sln subcommand: %s", sub)
+	}
+}
+
+// resolveSolutionArg 解析 -f/--solution，未指定时从当前目录向上自动发现 .pmsln
+func resolveSolutionArg(file string) (*core.SolutionFile, error) {
+	path := strings.TrimSpace(file)
+	if path == "" {
+		found, err := core.DiscoverSolutionFile(".")
+		if err != nil {
+			return nil, err
+		}
+		if found == "" {
+			return nil, fmt.Errorf("no .pmsln found in current directory or parents; run 'pm sln init <name>' first or use -f <file>")
+		}
+		path = found
+	}
+	return core.LoadSolutionFile(path)
+}
+
+func slnInit(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: pm sln init <name> [dir]")
+	}
+	name := strings.TrimSpace(args[0])
+	if name == "" {
+		return fmt.Errorf("solution name is required")
+	}
+	dir := "."
+	if len(args) > 1 {
+		dir = args[1]
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(absDir, 0755); err != nil {
+		return err
+	}
+	path := filepath.Join(absDir, name+".pmsln")
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("solution file already exists: %s", path)
+	}
+	s := &core.SolutionFile{
+		Path:   path,
+		Schema: core.SolutionSchemaVersion,
+		Name:   name,
+		Configurations: map[string]core.SolutionConfig{
+			"debug":   {BuildMode: core.BuildModeDebug},
+			"release": {BuildMode: core.BuildModeRelease},
+		},
+	}
+	if err := s.Save(); err != nil {
+		return err
+	}
+	fmt.Printf("Created solution file: %s\n", path)
+	return nil
+}
+
+func slnAdd(args []string) error {
+	fs := newFlagSet("sln add")
+	solFile := fs.String("f", "", "solution file (.pmsln)")
+	fs.StringVar(solFile, "solution", "", "solution file (.pmsln)")
+	nameFlag := fs.String("name", "", "member name inside the solution (default: project name)")
+	startup := fs.Bool("startup", false, "set as startup project")
+
+	flags, positional := normalizeArgs(args, map[string]bool{
+		"-f": true, "--solution": true, "-solution": true,
+		"-name": true, "--name": true,
+	})
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+	if len(positional) < 1 {
+		return fmt.Errorf("usage: pm sln add <project-path> [--name N] [--startup] [-f file]")
+	}
+
+	sol, err := resolveSolutionArg(*solFile)
+	if err != nil {
+		return err
+	}
+	abs, err := filepath.Abs(positional[0])
+	if err != nil {
+		return err
+	}
+	proj, err := core.LoadProject(abs)
+	if err != nil {
+		return fmt.Errorf("not a pm project: %w", err)
+	}
+	name := strings.TrimSpace(*nameFlag)
+	if name == "" {
+		name = strings.TrimSpace(proj.Config().Name)
+	}
+	if name == "" {
+		return fmt.Errorf("cannot determine project name; pass --name")
+	}
+	if err := sol.AddMember(name, abs, *startup); err != nil {
+		return err
+	}
+	fmt.Printf("Added %s (%s) to %s\n", name, abs, sol.Path)
+	return nil
+}
+
+func slnRemove(args []string) error {
+	fs := newFlagSet("sln remove")
+	solFile := fs.String("f", "", "solution file (.pmsln)")
+	fs.StringVar(solFile, "solution", "", "solution file (.pmsln)")
+
+	flags, positional := normalizeArgs(args, map[string]bool{
+		"-f": true, "--solution": true, "-solution": true,
+	})
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+	if len(positional) < 1 {
+		return fmt.Errorf("usage: pm sln remove <name> [-f file]")
+	}
+	sol, err := resolveSolutionArg(*solFile)
+	if err != nil {
+		return err
+	}
+	name := positional[0]
+	if err := sol.RemoveMember(name); err != nil {
+		return err
+	}
+	fmt.Printf("Removed %s from %s\n", name, sol.Path)
+	return nil
+}
+
+func slnList(args []string) error {
+	fs := newFlagSet("sln list")
+	solFile := fs.String("f", "", "solution file (.pmsln)")
+	fs.StringVar(solFile, "solution", "", "solution file (.pmsln)")
+
+	flags, _ := normalizeArgs(args, map[string]bool{
+		"-f": true, "--solution": true, "-solution": true,
+	})
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+	sol, err := resolveSolutionArg(*solFile)
+	if err != nil {
+		return err
+	}
+	if err := sol.Validate(); err != nil {
+		return err
+	}
+
+	fmt.Printf("Solution %s (%s)\n", sol.Name, sol.Path)
+	startup := sol.Startup()
+	fmt.Printf("Projects (%d):\n", len(sol.Projects))
+	for _, m := range sol.Projects {
+		name := sol.MemberName(m)
+		mark := "  "
+		if name == startup {
+			mark = "* "
+		}
+		abs, err := sol.ResolvePath(name)
+		if err != nil {
+			abs = m.Path
+		}
+		fmt.Printf("%s%-20s %s\n", mark, name, abs)
+	}
+	if len(sol.Dependencies) > 0 {
+		fmt.Println("Dependencies:")
+		keys := make([]string, 0, len(sol.Dependencies))
+		for k := range sol.Dependencies {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Printf("  %s -> %s\n", k, strings.Join(sol.Dependencies[k], ", "))
+		}
+	}
+	if len(sol.Configurations) > 0 {
+		names := make([]string, 0, len(sol.Configurations))
+		for k := range sol.Configurations {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		parts := make([]string, 0, len(names))
+		for _, n := range names {
+			parts = append(parts, fmt.Sprintf("%s=%s", n, sol.Configurations[n].BuildMode))
+		}
+		fmt.Printf("Configurations: %s\n", strings.Join(parts, ", "))
+	}
+	return nil
+}
+
+func slnConfigNames(sol *core.SolutionFile) string {
+	names := make([]string, 0, len(sol.Configurations))
+	for k := range sol.Configurations {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
+}
+
+func slnBuild(args []string) error {
+	fs := newFlagSet("sln build")
+	solFile := fs.String("f", "", "solution file (.pmsln)")
+	fs.StringVar(solFile, "solution", "", "solution file (.pmsln)")
+	config := fs.String("config", "", "solution configuration (e.g. debug, release)")
+	platform := fs.String("platform", "", "target platform (<os>-<arch>)")
+	rebuild := fs.Bool("r", false, "clean before building")
+	fs.BoolVar(rebuild, "rebuild", false, "clean before building")
+
+	flags, positional := normalizeArgs(args, map[string]bool{
+		"-f": true, "--solution": true, "-solution": true,
+		"-config": true, "--config": true,
+		"-platform": true, "--platform": true,
+	})
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+
+	sol, err := resolveSolutionArg(*solFile)
+	if err != nil {
+		return err
+	}
+	if err := sol.Validate(); err != nil {
+		return err
+	}
+
+	var order []string
+	if project := firstArg(positional); project != "" {
+		order, err = sol.BuildOrderFor(project)
+	} else {
+		order, err = sol.BuildOrder()
+	}
+	if err != nil {
+		return err
+	}
+
+	var modeOverride core.BuildMode
+	if strings.TrimSpace(*config) != "" {
+		modeOverride = sol.BuildModeFor("", *config)
+		if modeOverride == "" {
+			return fmt.Errorf("unknown solution configuration %q (available: %s)", *config, slnConfigNames(sol))
+		}
+	}
+
+	for _, name := range order {
+		path, err := sol.ResolvePath(name)
+		if err != nil {
+			return err
+		}
+		proj, err := core.LoadProject(path)
+		if err != nil {
+			return fmt.Errorf("load project %s: %w", name, err)
+		}
+		if modeOverride != "" {
+			proj.SetBuildModeInMemory(modeOverride)
+		}
+		targetPlatform, err := proj.EffectiveBuildPlatform(*platform)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		cfg := proj.Config()
+		fmt.Printf("=== Building %s [%s] (%s) ===\n", cfg.Name, cfg.BuildMode, targetPlatform)
+		if err := proj.BuildForPlatform(targetPlatform, *rebuild); err != nil {
+			return fmt.Errorf("build %s failed: %w", name, err)
+		}
+	}
+	fmt.Println("Solution build succeeded.")
+	return nil
+}
+
+func slnClean(args []string) error {
+	fs := newFlagSet("sln clean")
+	solFile := fs.String("f", "", "solution file (.pmsln)")
+	fs.StringVar(solFile, "solution", "", "solution file (.pmsln)")
+	platform := fs.String("platform", "", "target platform (<os>-<arch>)")
+
+	flags, positional := normalizeArgs(args, map[string]bool{
+		"-f": true, "--solution": true, "-solution": true,
+		"-platform": true, "--platform": true,
+	})
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+
+	sol, err := resolveSolutionArg(*solFile)
+	if err != nil {
+		return err
+	}
+	if err := sol.Validate(); err != nil {
+		return err
+	}
+
+	var names []string
+	if project := strings.TrimSpace(firstArg(positional)); project != "" {
+		if _, err := sol.ResolvePath(project); err != nil {
+			return err
+		}
+		names = []string{project}
+	} else {
+		order, err := sol.BuildOrder()
+		if err != nil {
+			return err
+		}
+		for i := len(order) - 1; i >= 0; i-- {
+			names = append(names, order[i])
+		}
+	}
+
+	for _, name := range names {
+		path, err := sol.ResolvePath(name)
+		if err != nil {
+			return err
+		}
+		proj, err := core.LoadProject(path)
+		if err != nil {
+			return fmt.Errorf("load project %s: %w", name, err)
+		}
+		targetPlatform, err := proj.EffectiveBuildPlatform(*platform)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if err := proj.CleanForPlatform(targetPlatform); err != nil {
+			return fmt.Errorf("clean %s failed: %w", name, err)
+		}
+		fmt.Printf("Cleaned %s (%s)\n", name, targetPlatform)
+	}
+	return nil
+}
+
+func slnRun(args []string) error {
+	before := args
+	var programArgs []string
+	if i := indexOf(args, "--"); i >= 0 {
+		before = args[:i]
+		programArgs = args[i+1:]
+	}
+
+	fs := newFlagSet("sln run")
+	solFile := fs.String("f", "", "solution file (.pmsln)")
+	fs.StringVar(solFile, "solution", "", "solution file (.pmsln)")
+	config := fs.String("config", "", "solution configuration (e.g. debug, release)")
+
+	flags, positional := normalizeArgs(before, map[string]bool{
+		"-f": true, "--solution": true, "-solution": true,
+		"-config": true, "--config": true,
+	})
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+
+	sol, err := resolveSolutionArg(*solFile)
+	if err != nil {
+		return err
+	}
+	if err := sol.Validate(); err != nil {
+		return err
+	}
+
+	target := strings.TrimSpace(firstArg(positional))
+	if target == "" {
+		target = sol.Startup()
+	}
+	if target == "" {
+		return fmt.Errorf("no startup project in solution %s", sol.Name)
+	}
+	path, err := sol.ResolvePath(target)
+	if err != nil {
+		return err
+	}
+	proj, err := core.LoadProject(path)
+	if err != nil {
+		return err
+	}
+
+	if strings.TrimSpace(*config) != "" {
+		mode := sol.BuildModeFor(target, *config)
+		if mode == "" {
+			return fmt.Errorf("unknown solution configuration %q (available: %s)", *config, slnConfigNames(sol))
+		}
+		proj.SetBuildModeInMemory(mode)
+	}
+	if len(programArgs) > 0 {
+		proj.SetRunArgsInMemory(strings.Join(programArgs, " "))
+	}
+
+	exe := proj.ResolveExecutable()
+	if exe == "" {
+		return fmt.Errorf("no executable found for %s; run 'pm sln build' first", proj.Config().Name)
+	}
+	fmt.Printf("Running %s (%s)...\n", proj.Config().Name, exe)
 	return proj.Run()
 }
 
@@ -402,12 +872,27 @@ func printDepsUsage() {
 
 // depsInstall 安装项目声明的全部依赖
 func depsInstall(args []string) error {
+	fs := newFlagSet("deps install")
+	platform := fs.String("platform", "", "target platform (<os>-<arch>)")
+	flags, positional := normalizeArgs(args, map[string]bool{"-platform": true, "--platform": true})
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+
 	s, pm, err := mustSolution()
 	if err != nil {
 		return err
 	}
 
-	proj, err := resolveProject(s, firstArg(args))
+	proj, err := resolveProject(s, firstArg(positional))
+	if err != nil {
+		return err
+	}
+	if err := rejectGoProjectDeps(proj, "pm deps install"); err != nil {
+		return err
+	}
+
+	targetPlatform, err := proj.EffectiveBuildPlatform(*platform)
 	if err != nil {
 		return err
 	}
@@ -419,7 +904,7 @@ func depsInstall(args []string) error {
 	}
 
 	fmt.Printf("Installing %d dependency(ies) for %s...\n", len(cfg.Dependencies), cfg.Name)
-	manifests, err := pm.InstallProjectDeps(proj)
+	manifests, err := pm.InstallProjectDepsForPlatform(proj, targetPlatform)
 	for _, m := range manifests {
 		fmt.Printf("  + %s@%s\n", m.Name, m.Version)
 	}
@@ -469,6 +954,9 @@ func depsUpdate(args []string) error {
 	}
 	proj, err := resolveProject(s, name)
 	if err != nil {
+		return err
+	}
+	if err := rejectGoProjectDeps(proj, "pm deps update"); err != nil {
 		return err
 	}
 
@@ -685,6 +1173,9 @@ func depsRollback(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := rejectGoProjectDeps(proj, "pm deps rollback"); err != nil {
+		return err
+	}
 
 	backup, err := proj.LoadDependencyBackup()
 	if err != nil {
@@ -882,6 +1373,9 @@ func depsAdd(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := rejectGoProjectDeps(proj, "pm deps add"); err != nil {
+		return err
+	}
 
 	manifests, err := pm.InstallToProject(proj, dep)
 	for _, m := range manifests {
@@ -931,6 +1425,9 @@ func depsRemove(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := rejectGoProjectDeps(proj, "pm deps remove"); err != nil {
+		return err
+	}
 
 	cfg := proj.Config()
 	found := false
@@ -973,6 +1470,9 @@ func depsList(args []string) error {
 
 	proj, err := resolveProject(s, firstArg(args))
 	if err != nil {
+		return err
+	}
+	if err := rejectGoProjectDeps(proj, "pm deps list"); err != nil {
 		return err
 	}
 
@@ -1042,14 +1542,17 @@ func pkgCreate(args []string) error {
 	fs.StringVar(out, "output", "", "output .pm file path")
 	force := fs.Bool("f", false, "overwrite an existing package of the same name@version")
 	fs.BoolVar(force, "force", false, "overwrite an existing package of the same name@version")
+	platforms := fs.String("platform", "", "supported platforms, comma separated (e.g. linux-amd64,windows-amd64)")
 
-	flags, positional := normalizeArgs(args, map[string]bool{"-o": true, "--output": true})
+	flags, positional := normalizeArgs(args, map[string]bool{
+		"-o": true, "--output": true, "-platform": true, "--platform": true,
+	})
 	if err := fs.Parse(flags); err != nil {
 		return err
 	}
 
 	if len(positional) < 1 {
-		return fmt.Errorf("usage: pm pkg create <package-dir> [-o output.pm] [-f]")
+		return fmt.Errorf("usage: pm pkg create <package-dir> [-o output.pm] [-f] [--platform <os>-<arch>[,<os>-<arch>...]]")
 	}
 
 	_, pm, err := mustSolution()
@@ -1057,9 +1560,25 @@ func pkgCreate(args []string) error {
 		return err
 	}
 
+	var platformList []string
+	if strings.TrimSpace(*platforms) != "" {
+		for _, part := range strings.Split(*platforms, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			norm, err := core.NormalizePlatform(part)
+			if err != nil {
+				return err
+			}
+			platformList = append(platformList, norm)
+		}
+	}
+
 	file, err := pm.CreatePackageWithOptions(positional[0], core.CreateOptions{
-		OutFile: *out,
-		Force:   *force,
+		OutFile:   *out,
+		Force:     *force,
+		Platforms: platformList,
 	})
 	if err != nil {
 		return err
@@ -1077,14 +1596,17 @@ func pkgInstall(args []string) error {
 	fs := newFlagSet("pkg install")
 	projName := fs.String("p", "", "target project")
 	fs.StringVar(projName, "project", "", "target project")
+	platform := fs.String("platform", "", "target platform (<os>-<arch>)")
 
-	flags, positional := normalizeArgs(args, map[string]bool{"-p": true, "--project": true})
+	flags, positional := normalizeArgs(args, map[string]bool{
+		"-p": true, "--project": true, "-platform": true, "--platform": true,
+	})
 	if err := fs.Parse(flags); err != nil {
 		return err
 	}
 
 	if len(positional) < 1 {
-		return fmt.Errorf("usage: pm pkg install <pkg>[@ver] [-p project]")
+		return fmt.Errorf("usage: pm pkg install <pkg>[@ver] [-p project] [--platform <os>-<arch>]")
 	}
 	dep := parsePkgSpec(positional[0])
 
@@ -1097,8 +1619,16 @@ func pkgInstall(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := rejectGoProjectDeps(proj, "pm pkg install"); err != nil {
+		return err
+	}
 
-	manifests, err := pm.InstallToProject(proj, dep)
+	targetPlatform, err := proj.EffectiveBuildPlatform(*platform)
+	if err != nil {
+		return err
+	}
+
+	manifests, err := pm.InstallToProjectForPlatform(proj, dep, targetPlatform)
 	for _, m := range manifests {
 		fmt.Printf("  + %s@%s\n", m.Name, m.Version)
 	}

@@ -27,15 +27,25 @@ func printHelp() {
 	fmt.Println("pm - Project Manager")
 	fmt.Println()
 	fmt.Println("Project management:")
-	fmt.Println("  pm init <name> [parent-path]              Create a new project")
+	fmt.Println("  pm init <name> [parent-path] [--type cpp|go] Create a new project (default: cpp)")
 	fmt.Println("  pm load <path>                            Load/register an existing project")
 	fmt.Println("  pm list                                   List registered projects")
 	fmt.Println("  pm remove <name|path>                     Unregister a project (files kept)")
 	fmt.Println()
 	fmt.Println("Build & run:")
 	fmt.Println("  pm build [name] [-t debug|release] [-r]   Build a project (-r = clean first)")
-	fmt.Println("  pm clean [name]                           Remove build artifacts")
+	fmt.Println("           [--platform <os>-<arch>]         Cross-compile to a target platform (e.g. windows-amd64)")
+	fmt.Println("  pm clean [name] [--platform <os>-<arch>]  Remove build artifacts")
 	fmt.Println("  pm run [name] [-- args...]                Run the built executable")
+	fmt.Println()
+	fmt.Println("Solution file (.pmsln):")
+	fmt.Println("  pm sln init <name> [dir]                 Create <name>.pmsln")
+	fmt.Println("  pm sln add <project-path> [--name N] [--startup] [-f file]")
+	fmt.Println("  pm sln remove <name> [-f file]           Remove a member")
+	fmt.Println("  pm sln list [-f file]                    List members/dependencies/configurations")
+	fmt.Println("  pm sln build [project] [-f file] [--config debug|release] [--platform <os>-<arch>] [-r]")
+	fmt.Println("  pm sln clean [project] [-f file] [--platform <os>-<arch>]")
+	fmt.Println("  pm sln run [project] [-f file] [--config debug|release] [-- args...]")
 	fmt.Println()
 	fmt.Println("Dependencies (project level):")
 	fmt.Println("  pm deps install [name]                    Install all declared dependencies")
@@ -139,6 +149,9 @@ func main() {
 		err = cmdDeps(rest)
 	case "pkg":
 		err = cmdPkg(rest)
+
+	case "sln":
+		err = cmdSln(rest)
 
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command: %s\n\n", cmd)

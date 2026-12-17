@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -580,5 +582,183 @@ func TestScanMainFiles(t *testing.T) {
 		if got[name] {
 			t.Errorf("non-source file %s should be ignored: %v", name, files)
 		}
+	}
+}
+
+// ===================== 跨平台构建（W1） =====================
+
+// 生成的 CMake 按编译器分支：MSVC 不出现 GCC 旗标；GNU 分支保留优化选项。
+// -march=native 默认关闭（extra_flags 显式开启才出现）；-rdynamic 只给可执行目标。
+func TestGenerateCMakeCompilerBranches(t *testing.T) {
+	tmp := t.TempDir()
+	full, err := CreateProject("CrossPlatform", tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := LoadProject(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := proj.Config()
+	cfg.BuildMode = BuildModeRelease
+	cfg.BuildOptions.Release = BuildModeOptions{
+		Defines:      []string{"NDEBUG"},
+		Optimization: "-O2",
+		ExtraFlags:   []string{"-march=native"},
+	}
+	out := GenerateCMakeLists(cfg, proj.DirInfo())
+
+	for _, want := range []string{
+		"if(MSVC)",
+		"else()",
+		"/EHsc",
+		"/DNDEBUG",
+		"-DNDEBUG",
+		"-O2",
+		"-march=native",
+		"CMAKE_EXE_LINKER_FLAGS \"${CMAKE_EXE_LINKER_FLAGS} -rdynamic\"",
+		"CMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_SOURCE_DIR}/output/debug/bin",
+		"CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_SOURCE_DIR}/output/release/bin",
+		"CMAKE_LIBRARY_OUTPUT_DIRECTORY_DEBUG ${CMAKE_SOURCE_DIR}/output/debug/lib",
+		"CMAKE_ARCHIVE_OUTPUT_DIRECTORY_RELEASE ${CMAKE_SOURCE_DIR}/output/release/lib",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("generated CMakeLists missing %q:\n%s", want, out)
+		}
+	}
+
+	// 默认配置不应写死 -march=native
+	cfg = proj.Config()
+	out = GenerateCMakeLists(cfg, proj.DirInfo())
+	if strings.Contains(out, "-march=native") {
+		t.Errorf("default flags must not contain -march=native:\n%s", out)
+	}
+
+	// 库目标不需要 -rdynamic
+	cfg.GenerateType = GenerateTypeStaticLib
+	libOut := GenerateCMakeLists(cfg, proj.DirInfo())
+	if strings.Contains(libOut, "-rdynamic") {
+		t.Errorf("library target should not get -rdynamic:\n%s", libOut)
+	}
+}
+
+// 构建脚本文件名候选与执行器按平台/扩展名选择。
+func TestBuildScriptCandidatesAndCommand(t *testing.T) {
+	cands := buildScriptCandidates(PreBuildScriptName)
+	if len(cands) == 0 || cands[0] != PreBuildScriptName && cands[0] != "pre_build.bat" {
+		t.Fatalf("unexpected candidates: %v", cands)
+	}
+	if runtime.GOOS != "windows" && (len(cands) != 1 || cands[0] != PreBuildScriptName) {
+		t.Errorf("non-windows candidates = %v, want [%s]", cands, PreBuildScriptName)
+	}
+
+	cases := []struct {
+		script string
+		exe    string
+		arg0   string
+	}{
+		{"pre_build.bat", "cmd", "/c"},
+		{"pre_build.cmd", "cmd", "/c"},
+		{"pre_build.ps1", "powershell", "-NoProfile"},
+	}
+	for _, tc := range cases {
+		exe, args := buildScriptCommand(filepath.Join("tmp", tc.script))
+		if exe != tc.exe || len(args) == 0 || args[0] != tc.arg0 {
+			t.Errorf("buildScriptCommand(%s) = %q %v, want %q %q...", tc.script, exe, args, tc.exe, tc.arg0)
+		}
+	}
+
+	script := filepath.Join("tmp", PreBuildScriptName)
+	exe, args := buildScriptCommand(script)
+	if exe == "" || len(args) != 1 || args[0] != script {
+		t.Errorf("buildScriptCommand(.sh) = %q %v", exe, args)
+	}
+}
+
+// 可执行文件候选名：Unix 与 Windows 的差异（.exe、d 后缀）
+func TestExecutableCandidateNames(t *testing.T) {
+	if got := executableCandidateNames("demo", "linux"); !reflect.DeepEqual(got, []string{"demo", "demod"}) {
+		t.Errorf("linux candidates = %v", got)
+	}
+	if got := executableCandidateNames("demo", "windows"); !reflect.DeepEqual(got, []string{"demo.exe", "demod.exe", "demo", "demod"}) {
+		t.Errorf("windows candidates = %v", got)
+	}
+}
+
+func TestIsExecutableFileName(t *testing.T) {
+	cases := []struct {
+		name string
+		mode os.FileMode
+		goos string
+		want bool
+	}{
+		{"app.exe", 0644, "windows", true},
+		{"tool.BAT", 0644, "windows", true},
+		{"readme.txt", 0644, "windows", false},
+		{"app", 0755, "linux", true},
+		{"app", 0644, "linux", false},
+	}
+	for _, tc := range cases {
+		if got := isExecutableFileName(tc.name, tc.mode, tc.goos); got != tc.want {
+			t.Errorf("isExecutableFileName(%q, %v, %s) = %v, want %v", tc.name, tc.mode, tc.goos, got, tc.want)
+		}
+	}
+}
+
+// Windows 目标（goos=windows）下能找到 .exe 产物。
+func TestResolveExecutableForWindows(t *testing.T) {
+	tmp := t.TempDir()
+	full, err := CreateProject("WinExe", tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := LoadProject(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exePath := filepath.Join(proj.DirInfo().OutputDebugBin, "WinExe.exe")
+	if err := os.WriteFile(exePath, []byte("MZ"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := proj.resolveExecutableFor("windows"); got != exePath {
+		t.Errorf("resolveExecutableFor(windows) = %q, want %q", got, exePath)
+	}
+	if got := proj.resolveExecutableFor("linux"); got != "" {
+		t.Errorf("resolveExecutableFor(linux) = %q, want empty", got)
+	}
+}
+
+func TestCMakeIsMultiConfig(t *testing.T) {
+	cases := []struct {
+		generator string
+		want      bool
+	}{
+		{"Ninja", false},
+		{"Unix Makefiles", false},
+		{"MinGW Makefiles", false},
+		{"Visual Studio 17 2022", true},
+		{"Xcode", true},
+		{"Ninja Multi-Config", true},
+	}
+	for _, tc := range cases {
+		if got := cmakeIsMultiConfig(tc.generator); got != tc.want {
+			t.Errorf("cmakeIsMultiConfig(%q) = %v, want %v", tc.generator, got, tc.want)
+		}
+	}
+	wantDefault := runtime.GOOS == "windows"
+	if got := cmakeIsMultiConfig(""); got != wantDefault {
+		t.Errorf("cmakeIsMultiConfig(\"\") = %v, want %v", got, wantDefault)
+	}
+}
+
+// PM_CONFIG_ROOT 可以覆盖全局配置目录（Windows 无 HOME 环境变量时靠它隔离）。
+func TestConfigRootEnvOverride(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PM_CONFIG_ROOT", dir)
+	if got := ConfigRoot(); got != dir {
+		t.Fatalf("ConfigRoot() = %q, want %q", got, dir)
 	}
 }

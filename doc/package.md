@@ -9,14 +9,19 @@
 ├── manifest.json        # 包元数据（必需）
 ├── include/             # 对外头文件（安装到项目的 extern_inc/<pkg-name>/）
 └── lib/
-    ├── debug/           # debug 版库文件（.a / .so）
-    └── release/         # release 版库文件（.a / .so）
+    ├── linux-amd64/     # 按平台提供的库（新布局，推荐）
+    │   ├── debug/libgreeter.a
+    │   └── release/libgreeter.a
+    ├── windows-amd64/
+    │   ├── debug/greeter.lib
+    │   └── release/greeter.lib
+    └── debug/ release/  # 旧布局：视为平台 any，继续兼容
 ```
 
-> **平台维度（设计中，尚未实现）**：当前的 `lib/debug`、`lib/release` 不区分目标平台，
-> 同一个包无法同时提供 linux-x86_64 与 linux-arm64 的二进制；
-> 计划改为 `lib/<os>-<arch>/{debug,release}/` 并在 `manifest.json` 声明 `platforms`，
-> 旧格式视为平台 `any` 继续兼容。完整设计见 [`platform.md`](design/platform.md)。
+> **平台维度**：包可以在 `manifest.json` 用 `platforms` 声明支持的平台（`<os>-<arch>` 或 `any`），
+> 库文件放在 `lib/<platform>/{debug,release}/`。安装时优先使用目标平台对应的目录；
+> 没有平台层的旧布局视为 `any` 回退。分平台额外链接库写在 `platform_link_libs`。
+> 完整规范见 [`platform.md`](design/platform.md)。
 
 `manifest.json` 字段：
 
@@ -30,9 +35,9 @@
 | `link_libs` | 否 | 安装时自动写入项目配置的链接库名（生成 `target_link_libraries`） |
 | `deps` | 否 | 递归依赖，格式 `[{"name":"a","version":"1.0.0"}]` |
 | `include_dirs` | 否 | 包内的头文件目录（相对包根）。**第一个**的内容平铺到 `extern_inc/<pkg>/`；**其余**保持相对结构复制，并自动登记为 include 目录。缺省按约定探测 `include/`、`inc/` |
-| `lib_dirs` | 否 | 包内的库目录（相对包根）。目录下有 `debug/`、`release/` 时按构建模式安装到 `lib/<mode>/`；否则整目录搬到 `lib/<pkg>/` 并自动登记为库目录。缺省为 `["lib"]` |
-| `platforms` | 否 | *（设计中）* 提供的平台列表（`<os>-<arch>`，如 `linux-amd64`）；缺省为 `["any"]`。见 [`platform.md`](design/platform.md) |
-| `platform_link_libs` | 否 | *（设计中）* 分平台的额外链接库，与 `link_libs` 取并集，如 `{"windows-amd64":["ws2_32"]}` |
+| `lib_dirs` | 否 | 包内的库目录（相对包根）。目录下优先找 `<platform>/{debug,release}/`，其次 `{debug,release}/`，按构建模式安装到目标平台的 `lib/<platform>/<mode>/` 或 `lib/<mode>/`；否则整目录搬到 `lib/<pkg>/` 并自动登记为库目录。缺省为 `["lib"]` |
+| `platforms` | 否 | 提供的平台列表（`<os>-<arch>`，如 `linux-amd64`、`windows-amd64`）；缺省为 `["any"]`（旧包兼容）。见 [`platform.md`](design/platform.md) |
+| `platform_link_libs` | 否 | 分平台的额外链接库，与 `link_libs` 取并集，如 `{"windows-amd64":["ws2_32"]}` |
 
 示例：
 
@@ -98,8 +103,10 @@
 3. 解压到临时目录，读取 `manifest.json`（解压带路径穿越防护）。
 4. 清空 `extern_inc/<pkg-name>/` —— 这个目录由该包独占，先删干净才能避免旧版本残留。
 5. 安装头文件：主目录内容平铺到 `extern_inc/<pkg-name>/`；额外目录保持结构复制。
-6. 安装库文件：`debug/`、`release/` 分别复制到 `lib/debug/`、`lib/release/`
-   （若某一种缺失，则用另一种补齐，保证两种构建模式都能链接）；
+6. 安装库文件：确定目标平台（`--platform` > 项目 `target_platform` > 宿主平台），
+   校验 `manifest.platforms` 是否支持该平台；优先使用包内 `lib/<platform>/{debug,release}/`，
+   否则回退旧布局 `lib/{debug,release}/`（视为 any）。库文件复制到项目的
+   `lib/<platform>/<mode>/`（多平台项目）或 `lib/<mode>/`（单平台项目）；
    没有模式子目录的库目录整目录搬到 `lib/<pkg-name>/`。
 7. 递归安装 `deps` 中声明的依赖（按 `name@version` 去重，避免循环）。
 8. **自动写入项目配置**，无需手工添加任何目录或库：
@@ -107,7 +114,7 @@
    | 配置项 | 写入内容 |
    |---|---|
    | `dependencies` | 每个已装包的 `name`/`version`/`lib_type` |
-   | `deps.libs` | 各包 `link_libs` 的并集 → `target_link_libraries` |
+   | `deps.libs` | 各包 `link_libs`（及目标平台 `platform_link_libs`）的并集 → `target_link_libraries` |
    | `deps.inc_dirs` | 各包额外头文件目录（如 `extern_inc/<pkg>/vendor/nested`） |
    | `deps.lib_dirs` | 各包非约定库目录（如 `lib/<pkg>/prebuilt`） |
 

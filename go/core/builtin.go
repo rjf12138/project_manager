@@ -275,6 +275,7 @@ func StageBuiltinPackage(srcRoot, stageDir string, spec BuiltinSpec) error {
 		Description: spec.Description,
 		LibType:     spec.LibType,
 		LinkLibs:    spec.LinkLibs,
+		Platforms:   []string{HostPlatform()},
 	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -353,6 +354,11 @@ func BuildBuiltinFromSource(e BuiltinEntry, userRepo string) (string, error) {
 
 // DetectCompiler 返回当前 C++ 编译器标识（用于记录内置包的构建环境）
 func DetectCompiler() string {
+	if runtime.GOOS == "windows" {
+		if banner := detectMSVC(); banner != "" {
+			return banner
+		}
+	}
 	for _, bin := range []string{"c++", "g++", "clang++"} {
 		out, err := exec.Command(bin, "--version").Output()
 		if err != nil {
@@ -364,6 +370,24 @@ func DetectCompiler() string {
 		}
 	}
 	return "unknown"
+}
+
+// detectMSVC 尝试调用 MSVC 的 cl 读取版本横幅，找不到返回空串。
+// cl 不认 --version，无参数运行会把版本信息打印到 stderr。
+func detectMSVC() string {
+	out, _ := exec.Command("cmd", "/c", "cl").CombinedOutput()
+	return parseMSVCVersion(string(out))
+}
+
+// parseMSVCVersion 从 cl 的输出中提取含 "Microsoft" 的版本行。
+func parseMSVCVersion(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && strings.Contains(line, "Microsoft") {
+			return line
+		}
+	}
+	return ""
 }
 
 // runCommand 在 dir 下执行命令，输出直通当前进程

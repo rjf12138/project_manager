@@ -19,7 +19,7 @@ func TestProgramCreateProjectEndToEnd(t *testing.T) {
 		t.Skip("skipping program end-to-end test in short mode")
 	}
 
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
 	s := core.NewSolution()
 	if err := s.Init(); err != nil {
 		t.Fatalf("Solution.Init: %v", err)

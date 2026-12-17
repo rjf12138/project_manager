@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -51,10 +52,24 @@ func containsFlag(flags, want string) bool {
 	return false
 }
 
+// parseMSVCVersion 从 cl 输出中提取版本横幅（cl 把版本信息打印到 stderr）。
+func TestParseMSVCVersion(t *testing.T) {
+	sample := "\r\nMicrosoft (R) C/C++ Optimizing Compiler Version 19.38.33134 for x64\r\n" +
+		"Copyright (C) Microsoft Corporation.  All rights reserved.\r\n\r\n" +
+		"usage: cl [ option... ] filename... [ /link linkoption... ]\r\n"
+	got := parseMSVCVersion(sample)
+	if !strings.Contains(got, "Microsoft") || !strings.Contains(got, "19.38") {
+		t.Errorf("parseMSVCVersion = %q", got)
+	}
+	if got := parseMSVCVersion("not a compiler banner"); got != "" {
+		t.Errorf("parseMSVCVersion(garbage) = %q, want empty", got)
+	}
+}
+
 // 释放内置层：文件齐全、摘要正确，并且能被仓库扫描到
 func TestMaterializeBuiltinAndList(t *testing.T) {
 	requireBuiltin(t, "gtest")
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
 
 	dir, err := MaterializeBuiltin()
 	if err != nil {
@@ -106,7 +121,7 @@ func TestMaterializeBuiltinAndList(t *testing.T) {
 // 用户仓库里的同名同版本包必须优先于内置层
 func TestUserRepoShadowsBuiltin(t *testing.T) {
 	entry := requireBuiltin(t, "gtest")
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
 
 	dir, err := MaterializeBuiltin()
 	if err != nil || dir == "" {
@@ -174,7 +189,7 @@ func TestBuiltinSourceFallbackBuild(t *testing.T) {
 	}
 	entry := requireBuiltin(t, "gtest")
 
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
 	repo := filepath.Join(t.TempDir(), "repo")
 	if err := os.MkdirAll(repo, 0755); err != nil {
 		t.Fatal(err)

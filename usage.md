@@ -29,6 +29,19 @@ pm --help
 
 `./build.sh --help` 可查看全部构建选项（`-r` release、`test`、`clean`、`run` 等）。
 
+Windows 上使用 `build.ps1`（PowerShell），命令与 `build.sh` 对齐：
+
+```powershell
+.\build.ps1                  # 构建 → output\debug\bin\pm.exe（含内置第三方包）
+.\build.ps1 -Release         # release 构建
+.\build.ps1 test             # 运行单元测试
+.\build.ps1 run list         # 构建后直接执行 pm list
+```
+
+Windows 原生构建要求 CMake + 编译器（MSVC Build Tools 或 MinGW-w64）；安装了 Ninja 时优先使用 Ninja，
+否则使用 CMake 默认生成器（Visual Studio 多配置生成器也能正确处理 `--config`）。
+构建钩子可以用 `pre_build.bat` / `pre_build.ps1`（见 [doc/config.md](doc/config.md)）。
+
 ---
 
 ## 2. 快速开始
@@ -103,7 +116,7 @@ pm remove demo        # 从列表移除（不删除任何文件）
 
 | 命令 | 说明 |
 |---|---|
-| `pm init <name> [parent-path]` | 创建项目骨架。`parent-path` 省略时为当前目录；也可用 `-p/--path` |
+| `pm init <name> [parent-path] [--type cpp\|go]` | 创建项目骨架（默认 cpp；`--type go` 创建 Go 项目）。`parent-path` 省略时为当前目录；也可用 `-p/--path` |
 | `pm load <path>` | 注册已有项目并设为活动项目 |
 | `pm list` | 列出已注册项目（`*` = 活动项目，显示构建模式） |
 | `pm remove <name\|path>` | 从注册列表移除，**不删除文件** |
@@ -112,8 +125,8 @@ pm remove demo        # 从列表移除（不删除任何文件）
 
 | 命令 | 说明 |
 |---|---|
-| `pm build [name] [-t debug\|release] [-r]` | 生成 `CMakeLists.txt` 并构建；`-t` 切换并保存构建模式，`-r/--rebuild` 先清理 |
-| `pm clean [name]` | 删除 `build/` 与 `output/` 下的产物（随后重建空的 `output/<mode>/{bin,lib}`） |
+| `pm build [name] [-t debug\|release] [-r] [--platform <os>-<arch>]` | 生成 `CMakeLists.txt` 并构建；`-t` 切换并保存构建模式，`-r/--rebuild` 先清理，`--platform` 选择目标平台（交叉编译） |
+| `pm clean [name] [--platform <os>-<arch>]` | 删除 `build/` 与 `output/` 下的产物（多平台项目只清理目标平台的 `output/<platform>/` 与 `build/<platform>/`；单平台仍重建空的 `output/<mode>/{bin,lib}`） |
 | `pm run [name] [-- args...]` | 运行当前模式下的可执行文件；`--` 之后的参数会透传并**保存**到配置的 `run_args` |
 
 `[name]` 省略时使用活动项目；也可以直接传项目路径（会自动注册）。
@@ -121,11 +134,23 @@ pm remove demo        # 从列表移除（不删除任何文件）
 如果 `.pmconfig/` 下存在 `pre_build.sh` / `post_build.sh`，构建时会自动执行它们
 （工作目录为项目根目录，输出进入构建日志）。详见 [doc/config.md](doc/config.md#4-构建前后脚本)。
 
+**多平台 / 交叉编译**：在项目配置中声明 `platforms`（以及可选的 `target_platform`）后，
+目录会按平台分层（`output/<platform>/<mode>/bin`、`lib/<platform>/<mode>/`），
+`pm build --platform windows-amd64` 会交叉编译出 `output/windows-amd64/<mode>/bin/<name>.exe`。
+目标为 `windows-*` 时自动探测 MinGW-w64（`x86_64-w64-mingw32-g++` 等），
+也可以在 `toolchains` 里指定自定义 CMake 工具链文件。详见 [doc/config.md](doc/config.md#多平台交叉编译)。
+交叉编译产物不能在宿主直接 `pm run`（会给出错误提示）。
+
+**Go 项目**：`pm init demo --type go` 创建 Go 项目，随后 `pm build` / `pm run` / `pm clean` 用法不变
+（使用 `go build` 构建，输出同样位于 `output/<mode>/bin/<name>`，交叉编译到 Windows 时为 `.exe`）。
+Go 项目依赖由 `go.mod` / `go get` / `go mod tidy` 管理，`pm deps` 与 `pm pkg install` 不适用于 Go 项目。
+对只有 `go.mod` 的已有 Go 目录，`pm load <path>` 会自动生成默认配置并注册。
+
 ### 4.3 项目依赖
 
 | 命令 | 说明 |
 |---|---|
-| `pm deps install [name]` | 安装配置里声明的全部依赖 |
+| `pm deps install [name] [--platform <os>-<arch>]` | 安装配置里声明的全部依赖（可按目标平台选择库，缺省用项目 `target_platform`/宿主平台） |
 | `pm deps add <pkg>[@ver] [-p project]` | 添加并安装依赖，自动写入配置 |
 | `pm deps remove <pkg> [-p project] [--keep-files]` | 移除依赖声明**并清理已安装的文件**；`--keep-files` 只删声明 |
 | `pm deps list [name]` | 查看依赖及安装状态 |
@@ -145,8 +170,8 @@ pm remove demo        # 从列表移除（不删除任何文件）
 
 | 命令 | 说明 |
 |---|---|
-| `pm pkg create <dir> [-o out.pm] [-f]` | 把目录打包成 `.pm`；同名同版本已存在时报错，`-f/--force` 才覆盖 |
-| `pm pkg install <pkg>[@ver] [-p project]` | 安装包到项目（含递归依赖） |
+| `pm pkg create <dir> [-o out.pm] [-f] [--platform <os>-<arch>[,<os>-<arch>...]]` | 把目录打包成 `.pm`（可用 `--platform` 声明支持的平台）；同名同版本已存在时报错，`-f/--force` 才覆盖 |
+| `pm pkg install <pkg>[@ver] [-p project] [--platform <os>-<arch>]` | 安装包到项目（含递归依赖）；可指定目标平台选择对应库 |
 | `pm pkg remove <pkg>[@ver]` | 从仓库删除包 |
 | `pm pkg list [-a] [name...]` | 默认每个包一行（最新版本 + 版本数 + 总大小）；`-a` 显示全部版本；带包名时显示该包的版本历史 |
 | `pm pkg search [-a] [keyword]` | 按名称/描述搜索；默认按包名折叠，`-a` 显示每个匹配版本 |
@@ -178,6 +203,25 @@ pm remove demo        # 从列表移除（不删除任何文件）
 - **`--` 分隔**：`pm run App -- --input a.txt` 中 `--` 之后的都是程序参数。
 - **退出码**：成功 `0`；命令执行失败（如无活动项目、构建失败）`1`；未知命令 `2`。
 - **配置位置**：项目配置 `<项目>/.pmconfig/config.json`（兼容旧位置 `config/.pmproject`）；全局状态 `~/.project_manager/`。
+
+### 4.7 解决方案文件（`.pmsln`）
+
+`pm sln` 用项目自有的 JSON 解决方案文件（`.pmsln`，随仓库提交、路径相对文件位置）组织多个项目：
+
+| 命令 | 说明 |
+|---|---|
+| `pm sln init <name> [dir]` | 创建 `<name>.pmsln`（默认当前目录） |
+| `pm sln add <project-path> [--name N] [--startup] [-f file]` | 加入成员项目，写入相对路径 |
+| `pm sln remove <name> [-f file]` | 移除成员（不删除磁盘文件） |
+| `pm sln list [-f file]` | 列出成员、依赖、启动项目与配置 |
+| `pm sln build [project] [-f file] [--config debug\|release] [--platform <os>-<arch>] [-r]` | 按 `dependencies` 拓扑顺序构建全部成员（或指定成员及其依赖） |
+| `pm sln clean [project] [-f file] [--platform <os>-<arch>]` | 按依赖逆序清理（或只清理指定成员） |
+| `pm sln run [project] [-f file] [--config debug\|release] [-- args...]` | 运行指定成员（默认 `startup_project`），`--` 后的参数仅本次生效 |
+
+- 不传 `-f/--solution` 时从当前目录向上自动查找 `*.pmsln`。
+- `--config` 选择的解决方案配置只覆盖本次构建/运行，不写回各项目的 `config.json`。
+- 成员可以是 C++ 或 Go 项目；`--platform` 会透传给每个成员的构建/清理。
+- 文件格式与设计见 [doc/design/sln.md](doc/design/sln.md)。
 
 ---
 

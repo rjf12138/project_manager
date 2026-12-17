@@ -36,10 +36,10 @@ func TestCompareVersion(t *testing.T) {
 	}
 }
 
-// setupRepo 把 HOME 指向临时目录，隔离仓库与配置目录
+// setupRepo 把配置根（PM_CONFIG_ROOT）指向临时目录，隔离仓库与配置目录
 func setupRepo(t *testing.T) *PackageManager {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PM_CONFIG_ROOT", t.TempDir())
 
 	pm := NewPackageManager()
 	if err := pm.Init(); err != nil {

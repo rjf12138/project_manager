@@ -1,8 +1,9 @@
 # 平台维度设计（OS / 架构）
 
-> 现状：`debug`/`release` 是唯一的二元维度，`.pm` 包、项目 `lib/`、构建输出**都没有平台概念**。
-> 结果是一个包只能装下「构建它的那台机器」的二进制，无法在 linux-x86_64 与 linux-arm64、
-> windows 之间共享。本文补齐 `platform = <os>-<arch>` 这一维。
+> 状态：**阶段 1、阶段 2 已实现**（平台标识/目录/CMake 工具链 + 包 `manifest.platforms` / `lib/<platform>/<mode>` 安装回退 / `--platform`）；阶段 3（ABI 后缀、分平台 build_options、交叉工具链模板等）未实现。
+>
+> 原始问题：`debug`/`release` 是唯一的二元维度，`.pm` 包、项目 `lib/`、构建输出**都没有平台概念**。
+> 本文补齐 `platform = <os>-<arch>` 这一维。
 >
 > 相关文档：[`package.md`](../package.md)（本地包管理）、[`registry.md`](registry.md)（远端仓库）。
 
@@ -165,6 +166,8 @@ greeter/
 
 设计意图：**不为不需要跨平台的人改变任何东西**。只有当项目显式声明多平台时，才启用分层目录。
 
+> 实现补充：多平台项目的 CMake 构建目录也按平台分层（`build/<platform>/`），避免不同工具链共用缓存互相覆盖。
+
 `target_platform` 未设置时等价于宿主；设置后用于选择依赖库与构建输出目录。
 
 `ProjectDirInfo` 相应改为「按平台计算」的访问器：
@@ -191,9 +194,9 @@ link_directories(${CMAKE_SOURCE_DIR}/lib/${PM_TARGET_PLATFORM}/${CMAKE_BUILD_TYP
 set(EXECUTABLE_OUTPUT_PATH ${CMAKE_SOURCE_DIR}/output/${PM_TARGET_PLATFORM}/${CMAKE_BUILD_TYPE}/bin)
 ```
 
-交叉编译还需要工具链文件，`pm build --platform` 在平台 ≠ 宿主时自动追加
-`-DCMAKE_TOOLCHAIN_FILE=<project>/config/toolchain-<platform>.cmake`（存在才加）。
-工具链文件由用户提供，本工具不生成。
+交叉编译还需要工具链文件：目标平台为 `windows-*` 时，工具自动探测 MinGW-w64
+（`x86_64-w64-mingw32-*` 等）并生成 `build/<platform>/toolchain-<platform>.cmake`；
+也可以用项目配置 `toolchains[platform]` 指定自定义 CMake 工具链文件（优先于内置探测）。
 
 > 注意 `${CMAKE_BUILD_TYPE}` 是 `Debug`/`Release`（首字母大写），而目录名是小写 `debug`/`release`，
 > 生成时需 `string(TOLOWER ...)` 转换——现有实现是直接把 `cfg.BuildMode` 拼进路径的，
