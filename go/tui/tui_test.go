@@ -387,6 +387,85 @@ func TestDirectModeListEnterRecordsOpenPathAndQuits(t *testing.T) {
 	}
 }
 
+// pm -l 打开项目列表时，光标应停在当前活动项目上，避免不看就回车跳到其它项目。
+func TestDirectModeListStartsAtActiveProject(t *testing.T) {
+	m, _ := newTestModel(t)
+
+	// 再加载两个项目，形成多项目列表
+	for _, name := range []string{"alpha", "omega"} {
+		p, err := core.CreateProject(name, t.TempDir())
+		if err != nil {
+			t.Fatalf("CreateProject: %v", err)
+		}
+		if err := m.solution.LoadProject(p); err != nil {
+			t.Fatalf("LoadProject: %v", err)
+		}
+	}
+
+	paths := m.solution.ProjectPaths()
+	if len(paths) != 3 {
+		t.Fatalf("loaded projects = %d, want 3", len(paths))
+	}
+	// 让活动项目落在列表中间（既不是第一个也不是最后一个）
+	active := paths[1]
+	m.solution.SetActiveProject(active)
+
+	got := newProjectListModel(m.solution)
+	if got.page != PageList {
+		t.Fatalf("page = %v, want PageList", got.page)
+	}
+	if !got.directMode {
+		t.Fatalf("directMode = false, want true")
+	}
+	if got.cursor != 1 {
+		t.Fatalf("cursor = %d, want 1 (active project %q)", got.cursor, active)
+	}
+
+	// 不移动光标直接回车：应保持当前活动项目，而不是列表第一项
+	model, cmd := got.Update(keyMsg(tea.KeyEnter))
+	after := model.(MainModel)
+	if !isQuit(cmd) {
+		t.Fatalf("enter in -l direct mode should quit the program")
+	}
+	if after.solution.ActiveProjectPath() != active {
+		t.Errorf("active project = %q, want %q", after.solution.ActiveProjectPath(), active)
+	}
+	if after.openInEditorPath != active {
+		t.Errorf("openInEditorPath = %q, want %q", after.openInEditorPath, active)
+	}
+}
+
+// 完整 TUI 从主菜单进入 List Projects 时，光标同样应停在活动项目上。
+func TestMainMenuListStartsAtActiveProject(t *testing.T) {
+	m, _ := newTestModel(t)
+
+	p, err := core.CreateProject("second", t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if err := m.solution.LoadProject(p); err != nil {
+		t.Fatalf("LoadProject: %v", err)
+	}
+
+	paths := m.solution.ProjectPaths()
+	if len(paths) != 2 {
+		t.Fatalf("loaded projects = %d, want 2", len(paths))
+	}
+	active := paths[1]
+	m.solution.SetActiveProject(active)
+
+	m.cursor = 7 // 主菜单有项目时 List Projects 是第 8 项
+	model, _ := m.Update(keyMsg(tea.KeyEnter))
+	got := model.(MainModel)
+
+	if got.page != PageList {
+		t.Fatalf("page = %v, want PageList", got.page)
+	}
+	if got.cursor != 1 {
+		t.Fatalf("cursor = %d, want 1 (active project %q)", got.cursor, active)
+	}
+}
+
 // 完整 TUI 的项目列表回车只切换活动项目并返回主菜单，不记录打开路径。
 func TestListEnterSwitchesActiveWithoutOpen(t *testing.T) {
 	m, projPath := newTestModel(t)

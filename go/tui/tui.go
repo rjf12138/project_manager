@@ -629,7 +629,7 @@ func (m MainModel) activateMainMenuItem() (tea.Model, tea.Cmd) {
 			}
 		case 7:
 			m.page = PageList
-			m.cursor = 0
+			m.cursor = m.listCursorForActive()
 		case 8:
 			return m, tea.Quit
 		}
@@ -727,6 +727,21 @@ func (m MainModel) runBuild(proj *core.Project, rebuild bool) tea.Cmd {
 }
 
 // ===================== Project List =====================
+
+// listCursorForActive 返回当前活动项目在项目列表中的游标位置，
+// 没有活动项目或找不到时回退到第一项。
+func (m MainModel) listCursorForActive() int {
+	activePath := m.solution.ActiveProjectPath()
+	if activePath == "" {
+		return 0
+	}
+	for i, p := range m.solution.ProjectPaths() {
+		if p == activePath {
+			return i
+		}
+	}
+	return 0
+}
 
 func (m MainModel) activateListItem() (tea.Model, tea.Cmd) {
 	paths := m.solution.ProjectPaths()
@@ -1779,12 +1794,20 @@ func editorCommand() (string, []string) {
 	return "code", nil
 }
 
-// RunProjectList 直接进入项目列表页，q/esc 直接退出；回车选择项目后
-// 切换活动项目并调用编辑器（默认 VS Code）打开。
-func RunProjectList(s *core.Solution) error {
+// newProjectListModel 构造 pm -l 使用的项目列表模型：直接模式进入列表页，
+// 并把光标定位到当前活动项目，避免误按回车切换到其它项目。
+func newProjectListModel(s *core.Solution) MainModel {
 	m := NewMainModel(s)
 	m.directMode = true
 	m.page = PageList
+	m.cursor = m.listCursorForActive()
+	return m
+}
+
+// RunProjectList 直接进入项目列表页，q/esc 直接退出；回车选择项目后
+// 切换活动项目并调用编辑器（默认 VS Code）打开。
+func RunProjectList(s *core.Solution) error {
+	m := newProjectListModel(s)
 	if m.solution.Size() == 0 {
 		fmt.Println("No projects loaded. Use 'pm tui' to load projects.")
 		return nil

@@ -168,7 +168,7 @@ pm remove demo        # 从列表移除（不删除任何文件）
 | `pm -cfg` | 打开 TUI 配置页 |
 | `pm tui` | 完整 TUI |
 
-`pm -l` 里回车选择项目后，pm 会把该项目设为活动项目并调用 `code <项目路径>` 打开 VS Code。
+`pm -l` 打开列表时光标默认停在当前活动项目上；回车选择项目后，pm 会把该项目设为活动项目并调用 `code <项目路径>` 打开 VS Code。
 编辑器命令默认为 `code`，可用环境变量 `PM_EDITOR` 覆盖（如 `PM_EDITOR=code-insiders`，
 也支持带参数：`PM_EDITOR="vim -p"`）。找不到编辑器命令时只打印警告，不影响活动项目的切换。
 
@@ -392,7 +392,7 @@ Build、Rebuild、Run、Configure、Clean、List Projects、Quit。
 | Install Package | `↑↓` 选择包（一行一个包，显示最新版），`enter` 安装最新版，`v` 查看/选择其它版本，`esc` 返回 |
 | Package Versions | `↑↓` 选择版本，`enter` 安装指定版本，`esc` 返回包列表 |
 | Libraries / Lib Dirs / Include Dirs / Source Dirs | `↑↓` 选择，`a` 新增，`d` 删除，`enter` 编辑；输入时 `enter` 保存、`esc` 取消、`ctrl+u` 清空 |
-| Projects 列表 | `↑↓` 选择，`enter` 切换活动项目（`pm -l` 下还会用 VS Code 打开所选项目），`esc` 返回 |
+| Projects 列表 | `↑↓` 选择（进入时光标默认停在当前活动项目），`enter` 切换活动项目（`pm -l` 下还会用 VS Code 打开所选项目），`esc` 返回 |
 
 > 配置页里的 `Libraries` / `Lib Dirs` / `Include Dirs` 由 `pm pkg install` 自动填充，
 > 一般不需要手动维护；需要额外目录时再手工添加（相对路径按项目根解析，也可写绝对路径）。
